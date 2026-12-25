@@ -1,0 +1,35 @@
+"""Render a dependency graph (see dependency_graph.py) as one self-contained HTML file."""
+
+from __future__ import annotations
+
+import json
+from importlib import resources
+from pathlib import Path
+from typing import Any, Dict
+
+TOKEN = "/*__NOOR_GRAPH_JSON__*/null"
+
+
+def _template() -> str:
+    return resources.files("noorlytics").joinpath("graph_viewer", "viewer.html").read_text(encoding="utf-8")
+
+
+def _embed(graph: Dict[str, Any]) -> str:
+    # "<" is escaped so package names can never close the <script> block or open a comment.
+    return json.dumps(graph, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def render_graph_html(graph: Dict[str, Any]) -> str:
+    """Return the viewer page with ``graph`` embedded as JSON."""
+    template = _template()
+    if template.count(TOKEN) != 1:
+        raise RuntimeError("viewer template is missing its graph placeholder")
+    return template.replace(TOKEN, _embed(graph))
+
+
+def write_graph_html(graph: Dict[str, Any], out: Path) -> Path:
+    """Write the report to ``out`` (parent folders are created) and return the path."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_graph_html(graph), encoding="utf-8")
+    return out

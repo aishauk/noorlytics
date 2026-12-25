@@ -67,6 +67,7 @@ export OPENAI_API_KEY="your-key"
 | Command            | Purpose                                                       | Usage                                               |
 | ------------------ | ------------------------------------------------------------- | --------------------------------------------------- |
 | **analyze-deps**   | Check dependencies for vulnerabilities + auto-upgrade         | `noor analyze-deps requirements.txt --auto-upgrade` |
+| **deps-graph**     | Interactive dependency map anyone can read (one HTML file)    | `noor deps-graph pyproject.toml --open`             |
 | **gdpr**           | Scan for GDPR/privacy violations + auto-remediate issues      | `noor gdpr src/ --auto-remediate`                   |
 | **audit-security** | Audit code for security issues + auto-fix                     | `noor audit-security file.py --auto-fix`            |
 | **scan-standards** | Check compliance with HIPAA, PCI-DSS, SOC2, ISO27001, FedRAMP | `noor scan-standards src/ --standard hipaa`         |
@@ -293,6 +294,34 @@ and dependency edges. It currently supports `package-lock.json` for Node.js and
 lockfile next to the manifest, it can only analyze the dependencies declared
 directly in that manifest.
 
+### deps-graph
+
+Draws every dependency, including the ones your dependencies bring in, as one
+self-contained HTML file (no server, no internet needed to view it). Click a
+package for a plain-language explanation: why it is there, what it brings in,
+its licence, and any known security problems. Packages that look fine but rely
+on something risky get a dashed outline.
+
+```bash
+noor deps-graph pyproject.toml                 # writes reports/pyproject.toml.graph.html
+noor deps-graph package.json --network --open  # include live security look-ups, open in browser
+noor deps-graph requirements.txt -o map.html --json   # custom path + graph data as JSON
+```
+
+```bash
+--offline / --network   # --network adds known security problems (default: offline)
+--output (-o) PATH      # where to write the HTML (default: reports/<manifest>.graph.html)
+--json                  # also write the graph data (schema_version 1) next to the HTML
+--open / --no-open      # open the report in your browser (default: no)
+```
+
+Try it on the ready-made example in `examples/recursive_deps/` (open `npm-map.html` to see a result).
+
+The recursive part needs a lockfile next to the manifest (`package-lock.json`,
+`uv.lock`, `poetry.lock` or `Pipfile.lock`); without one only the packages the
+manifest lists are drawn, and the report says so. `analyze-deps` now also stores
+the same graph under `dependency_graph` in `reports/<manifest>.deps.json`.
+
 ### audit-security
 
 ```bash
@@ -403,6 +432,7 @@ All results are saved to `reports/` directory:
 | `{filename}.refactor.v1.md`           | Detailed refactor plan                    |
 | `{filename}.v1.md`                    | Unit tests generated                      |
 | `{filename}.deps.json`                | Dependency analysis (JSON)                |
+| `{manifest}.graph.html`               | Interactive dependency map (`deps-graph`) |
 | `gdpr_findings.json`                  | GDPR violations                           |
 | `audit_security_findings.json`        | Security audit results                    |
 | `audit_security_autofix_results.json` | Auto-fixed security issues (Phase C)      |

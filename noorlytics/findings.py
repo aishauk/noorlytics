@@ -40,6 +40,8 @@ class FindingType(str, Enum):
     UNPINNED_DEPENDENCY = "unpinned_dependency"
     LEGACY_DEPENDENCY = "legacy_dependency"
     GDPR_VIOLATION = "gdpr_violation"
+    SECURITY_PATTERN = "security_pattern"
+    COMPLIANCE_PATTERN = "compliance_pattern"
 
 
 class RemediationEffort(str, Enum):

@@ -24,6 +24,7 @@ tests/
 .noor_backups/
 .pytest_cache/
 .noorlytics/
+docs/
 
 # Backend runtime
 backend/

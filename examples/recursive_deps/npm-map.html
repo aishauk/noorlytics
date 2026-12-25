@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dependency map</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f3; --surface: #ffffff; --ink: #1d2330; --muted: #5b6477; --line: #d5d9e1;
+  --edge: #a3abbb; --edge-hl: #2457d6; --accent: #2457d6; --accent-ink: #ffffff;
+  --r-none: #2f855a; --r-low: #b7791f; --r-medium: #d9650f; --r-high: #c53030; --r-critical: #97266d;
+  --t-none: #ffffff; --t-low: #fdf6e3; --t-medium: #fff0e3; --t-high: #fde8e8; --t-critical: #f9e5f1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171f; --surface: #1d222d; --ink: #e8ebf2; --muted: #9ea7ba; --line: #333b4c;
+    --edge: #566078; --edge-hl: #7fa2ff; --accent: #7fa2ff; --accent-ink: #11141b;
+    --r-none: #5fc58f; --r-low: #e0b04a; --r-medium: #f0903f; --r-high: #f26b6b; --r-critical: #e07ab8;
+    --t-none: #1d222d; --t-low: #2e2a1b; --t-medium: #34261a; --t-high: #351f22; --t-critical: #33202d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, .controls, .legend, #notes, main { padding-left: 16px; padding-right: 16px; max-width: 1500px; margin-left: auto; margin-right: auto; }
+header { padding-top: 20px; }
+h1 { font-size: 1.35rem; margin: 0 0 2px; }
+.sub { color: var(--muted); font-size: .85rem; margin: 0 0 10px; word-break: break-all; }
+#summary { font-size: 1.05rem; margin: 6px 0 4px; }
+#notes p { margin: 6px 0; padding: 8px 12px; border-left: 4px solid var(--r-low); background: var(--surface); border-radius: 4px; font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 10px; margin-bottom: 8px; }
+.controls input[type=search] { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-width: 200px; font: inherit; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.link { border: 0; background: none; color: var(--accent); padding: 0 2px; text-decoration: underline; text-align: left; }
+label.check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .82rem; color: var(--muted); margin-bottom: 8px; }
+.legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; padding-bottom: 30px; }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+#stage { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: auto; height: 68vh; min-height: 320px; }
+#panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; align-self: start; max-height: 68vh; overflow: auto; }
+#panel h2 { font-size: 1.1rem; margin: 0 0 6px; }
+#panel h3 { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 0 3px; }
+#panel p { margin: 3px 0; }
+#panel ul { margin: 3px 0; padding-left: 18px; }
+.badge { display: inline-block; font-size: .78rem; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); vertical-align: 2px; }
+#empty, #error { padding: 28px 20px; font-size: 1.02rem; }
+#error { color: var(--r-high); }
+[hidden] { display: none !important; }
+svg { display: block; }
+.edge { fill: none; stroke: var(--edge); stroke-width: 1.4; }
+.edge.extra { stroke-dasharray: 4 4; opacity: .7; }
+svg.hovering .edge { opacity: .15; }
+svg.hovering .edge.hl { opacity: 1; stroke: var(--edge-hl); stroke-width: 2.4; }
+svg.hovering .node { opacity: .35; }
+svg.hovering .node.hl { opacity: 1; }
+.node { cursor: pointer; outline: none; --c: var(--line); --t: var(--t-none); }
+.node .body { fill: var(--t); stroke: var(--c); stroke-width: 1.4; }
+.node .stripe { fill: var(--c); }
+.node:focus-visible .body, .node.sel .body { stroke: var(--accent); stroke-width: 3; }
+.node.risk-low { --c: var(--r-low); --t: var(--t-low); }
+.node.risk-medium { --c: var(--r-medium); --t: var(--t-medium); }
+.node.risk-high { --c: var(--r-high); --t: var(--t-high); }
+.node.risk-critical { --c: var(--r-critical); --t: var(--t-critical); }
+.node.inh-medium .body, .node.inh-high .body, .node.inh-critical .body { stroke-dasharray: 5 3; }
+.node.inh-medium { --c: var(--r-medium); } .node.inh-high { --c: var(--r-high); } .node.inh-critical { --c: var(--r-critical); }
+.node.project .body { fill: var(--accent); stroke: var(--accent); }
+.node.project text { fill: var(--accent-ink); }
+.node text { fill: var(--ink); pointer-events: none; }
+.node .name { font-size: 13px; font-weight: 600; }
+.node .meta { font-size: 11px; fill: var(--muted); }
+.node .verbox { fill: var(--bg); stroke: var(--c); stroke-width: 1; }
+.node .ver { font-size: 11px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
+.node.match .body { stroke: var(--accent); stroke-width: 3; }
+.toggle circle { fill: var(--surface); stroke: var(--edge); stroke-width: 1.3; }
+.toggle text { font-size: 10px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.toggle { cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dependency map</h1>
+  <p class="sub" id="manifest"></p>
+  <p id="summary"></p>
+</header>
+<div id="notes"></div>
+<div class="controls" id="controls" hidden>
+  <input type="search" id="opt-search" placeholder="Find a package…" aria-label="Find a package">
+  <label class="check"><input type="checkbox" id="opt-problems"> Show only packages with problems</label>
+  <button type="button" id="btn-expand">Expand all</button>
+  <button type="button" id="btn-collapse">Collapse all</button>
+  <button type="button" id="zoomout" aria-label="Zoom out">−</button>
+  <button type="button" id="zoomin" aria-label="Zoom in">+</button>
+</div>
+<div class="legend" id="legend" hidden>
+  <span style="--c: var(--r-critical)">Critical risk</span>
+  <span style="--c: var(--r-high)">High risk</span>
+  <span style="--c: var(--r-medium)">Needs a look</span>
+  <span style="--c: var(--r-low)">Minor concern</span>
+  <span style="--c: var(--line)">No known problems</span>
+  <span>Dashed outline = looks fine itself, but needs something risky</span>
+  <span>Dashed line = also needed by another package</span>
+</div>
+<main>
+  <section id="stage" aria-label="Dependency graph">
+    <div id="empty" hidden></div>
+    <div id="error" hidden></div>
+    <svg id="svg" role="group" aria-label="Dependencies" hidden></svg>
+  </section>
+  <aside id="panel" aria-live="polite"><p>Click any package to see, in plain words, why it is there and whether it is a problem.</p></aside>
+</main>
+<script>
+(function () {
+  'use strict';
+  var EMBEDDED = {"schema_version": 1, "manifest": "examples/recursive_deps/npm/package.json", "ecosystem": "node", "has_lockfile": true, "edges_known": true, "vulnerability_check": "online", "notes": [], "summary": {"total": 33, "direct": 3, "transitive": 30, "max_depth": 5, "vulnerable": 5, "risky_licenses": 0, "unknown_licenses": 0, "by_risk": {"none": 28, "low": 0, "medium": 0, "high": 5, "critical": 0}}, "nodes": [{"id": "__project__", "name": "npm", "version": null, "direct": false, "depth": 0, "required_by": [], "requires": ["axios@0.21.1", "express@4.18.2", "lodash@4.17.20"], "license": null, "license_risk": "none", "vulns": [], "risk": "none", "inherited_risk": "high", "descendant_count": 33}, {"id": "axios@0.21.1", "name": "axios", "version": "0.21.1", "direct": true, "depth": 1, "required_by": ["__project__"], "requires": ["follow-redirects@1.14.0"], "license": "MIT", "license_risk": "low", "vulns": [{"id": "GHSA-3g43-6gmg-66jw", "severity": "high", "fix_version": "0.31.1"}, {"id": "GHSA-43fc-jf86-j433", "severity": "high", "fix_version": "0.30.3"}, {"id": "GHSA-6chq-wfr3-2hj9", "severity": "high", "fix_version": "0.31.1"}, {"id": "GHSA-cph5-m8f7-6c5x", "severity": "high", "fix_version": "0.21.2"}, {"id": "GHSA-hfxv-24rg-xrqf", "severity": "high", "fix_version": "0.32.0"}, {"id": "GHSA-j5f8-grm9-p9fc", "severity": "high", "fix_version": "0.32.0"}, {"id": "GHSA-jr5f-v2jv-69x6", "severity": "high", "fix_version": "0.30.0"}, {"id": "GHSA-p92q-9vqr-4j8v", "severity": "high", "fix_version": "0.32.0"}, {"id": "GHSA-pf86-5x62-jrwf", "severity": "high", "fix_version": "0.31.1"}, {"id": "GHSA-pjwm-pj3p-43mv", "severity": "high", "fix_version": "0.32.0"}, {"id": "GHSA-pmwg-cvhr-8vh7", "severity": "high", "fix_version": "0.31.1"}], "risk": "high", "inherited_risk": "high", "descendant_count": 1, "security_check": "checked"}, {"id": "express@4.18.2", "name": "express", "version": "4.18.2", "direct": true, "depth": 1, "required_by": ["__project__"], "requires": ["accepts@1.3.8", "body-parser@1.20.1", "cookie@0.5.0", "debug@2.6.9", "path-to-regexp@0.1.7", "qs@6.11.0", "send@0.18.0", "serve-static@1.15.0"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "high", "descendant_count": 29, "security_check": "checked"}, {"id": "lodash@4.17.20", "name": "lodash", "version": "4.17.20", "direct": true, "depth": 1, "required_by": ["__project__"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [{"id": "GHSA-35jh-r3h4-6jhm", "severity": "high", "fix_version": "4.17.21"}, {"id": "GHSA-r5fr-rjxr-66jc", "severity": "high", "fix_version": "4.18.0"}], "risk": "high", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "accepts@1.3.8", "name": "accepts", "version": "1.3.8", "direct": false, "depth": 2, "required_by": ["express@4.18.2"], "requires": ["mime-types@2.1.35"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 2, "security_check": "checked"}, {"id": "body-parser@1.20.1", "name": "body-parser", "version": "1.20.1", "direct": false, "depth": 2, "required_by": ["express@4.18.2"], "requires": ["bytes@3.1.2", "debug@2.6.9", "http-errors@2.0.0", "iconv-lite@0.4.24", "qs@6.11.0", "raw-body@2.5.1"], "license": "MIT", "license_risk": "low", "vulns": [{"id": "GHSA-27r3-jxmh-p828", "severity": "high", "fix_version": "1.20.9"}, {"id": "GHSA-qwcr-r2fm-qrc7", "severity": "high", "fix_version": "1.20.3"}], "risk": "high", "inherited_risk": "none", "descendant_count": 19, "security_check": "checked"}, {"id": "cookie@0.5.0", "name": "cookie", "version": "0.5.0", "direct": false, "depth": 2, "required_by": ["express@4.18.2"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "debug@2.6.9", "name": "debug", "version": "2.6.9", "direct": false, "depth": 2, "required_by": ["body-parser@1.20.1", "express@4.18.2", "send@0.18.0"], "requires": ["ms@2.0.0"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 1, "security_check": "checked"}, {"id": "follow-redirects@1.14.0", "name": "follow-redirects", "version": "1.14.0", "direct": false, "depth": 2, "required_by": ["axios@0.21.1"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [{"id": "GHSA-74fj-2j2h-c42q", "severity": "high", "fix_version": "1.14.7"}], "risk": "high", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "path-to-regexp@0.1.7", "name": "path-to-regexp", "version": "0.1.7", "direct": false, "depth": 2, "required_by": ["express@4.18.2"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [{"id": "GHSA-37ch-88jc-xwx2", "severity": "high", "fix_version": "0.1.13"}, {"id": "GHSA-9wv6-86v2-598j", "severity": "high", "fix_version": "0.1.10"}, {"id": "GHSA-rhx6-c78j-4q9w", "severity": "high", "fix_version": "0.1.12"}], "risk": "high", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "qs@6.11.0", "name": "qs", "version": "6.11.0", "direct": false, "depth": 2, "required_by": ["body-parser@1.20.1", "express@4.18.2"], "requires": ["side-channel@1.0.4"], "license": "BSD-3-Clause", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 6, "security_check": "checked"}, {"id": "send@0.18.0", "name": "send", "version": "0.18.0", "direct": false, "depth": 2, "required_by": ["express@4.18.2", "serve-static@1.15.0"], "requires": ["debug@2.6.9", "http-errors@2.0.0", "mime@1.6.0", "ms@2.1.3", "statuses@2.0.1"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 10, "security_check": "checked"}, {"id": "serve-static@1.15.0", "name": "serve-static", "version": "1.15.0", "direct": false, "depth": 2, "required_by": ["express@4.18.2"], "requires": ["send@0.18.0"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 11, "security_check": "checked"}, {"id": "bytes@3.1.2", "name": "bytes", "version": "3.1.2", "direct": false, "depth": 3, "required_by": ["body-parser@1.20.1", "raw-body@2.5.1"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "http-errors@2.0.0", "name": "http-errors", "version": "2.0.0", "direct": false, "depth": 3, "required_by": ["body-parser@1.20.1", "raw-body@2.5.1", "send@0.18.0"], "requires": ["depd@2.0.0", "inherits@2.0.4", "setprototypeof@1.2.0", "statuses@2.0.1", "toidentifier@1.0.1"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 5, "security_check": "checked"}, {"id": "iconv-lite@0.4.24", "name": "iconv-lite", "version": "0.4.24", "direct": false, "depth": 3, "required_by": ["body-parser@1.20.1", "raw-body@2.5.1"], "requires": ["safer-buffer@2.1.2"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 1, "security_check": "checked"}, {"id": "mime@1.6.0", "name": "mime", "version": "1.6.0", "direct": false, "depth": 3, "required_by": ["send@0.18.0"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "mime-types@2.1.35", "name": "mime-types", "version": "2.1.35", "direct": false, "depth": 3, "required_by": ["accepts@1.3.8"], "requires": ["mime-db@1.52.0"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 1, "security_check": "checked"}, {"id": "ms@2.0.0", "name": "ms", "version": "2.0.0", "direct": false, "depth": 3, "required_by": ["debug@2.6.9"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "ms@2.1.3", "name": "ms", "version": "2.1.3", "direct": false, "depth": 3, "required_by": ["send@0.18.0"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "raw-body@2.5.1", "name": "raw-body", "version": "2.5.1", "direct": false, "depth": 3, "required_by": ["body-parser@1.20.1"], "requires": ["bytes@3.1.2", "http-errors@2.0.0", "iconv-lite@0.4.24"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 9, "security_check": "checked"}, {"id": "side-channel@1.0.4", "name": "side-channel", "version": "1.0.4", "direct": false, "depth": 3, "required_by": ["qs@6.11.0"], "requires": ["call-bind@1.0.2", "get-intrinsic@1.2.1", "object-inspect@1.12.3"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 5, "security_check": "checked"}, {"id": "statuses@2.0.1", "name": "statuses", "version": "2.0.1", "direct": false, "depth": 3, "required_by": ["http-errors@2.0.0", "send@0.18.0"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "call-bind@1.0.2", "name": "call-bind", "version": "1.0.2", "direct": false, "depth": 4, "required_by": ["side-channel@1.0.4"], "requires": ["function-bind@1.1.1", "get-intrinsic@1.2.1"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 3, "security_check": "checked"}, {"id": "depd@2.0.0", "name": "depd", "version": "2.0.0", "direct": false, "depth": 4, "required_by": ["http-errors@2.0.0"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "get-intrinsic@1.2.1", "name": "get-intrinsic", "version": "1.2.1", "direct": false, "depth": 4, "required_by": ["call-bind@1.0.2", "side-channel@1.0.4"], "requires": ["function-bind@1.1.1", "has-symbols@1.0.3"], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 2, "security_check": "checked"}, {"id": "inherits@2.0.4", "name": "inherits", "version": "2.0.4", "direct": false, "depth": 4, "required_by": ["http-errors@2.0.0"], "requires": [], "license": "ISC", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "mime-db@1.52.0", "name": "mime-db", "version": "1.52.0", "direct": false, "depth": 4, "required_by": ["mime-types@2.1.35"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "object-inspect@1.12.3", "name": "object-inspect", "version": "1.12.3", "direct": false, "depth": 4, "required_by": ["side-channel@1.0.4"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "safer-buffer@2.1.2", "name": "safer-buffer", "version": "2.1.2", "direct": false, "depth": 4, "required_by": ["iconv-lite@0.4.24"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "setprototypeof@1.2.0", "name": "setprototypeof", "version": "1.2.0", "direct": false, "depth": 4, "required_by": ["http-errors@2.0.0"], "requires": [], "license": "ISC", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "toidentifier@1.0.1", "name": "toidentifier", "version": "1.0.1", "direct": false, "depth": 4, "required_by": ["http-errors@2.0.0"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "function-bind@1.1.1", "name": "function-bind", "version": "1.1.1", "direct": false, "depth": 5, "required_by": ["call-bind@1.0.2", "get-intrinsic@1.2.1"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}, {"id": "has-symbols@1.0.3", "name": "has-symbols", "version": "1.0.3", "direct": false, "depth": 5, "required_by": ["get-intrinsic@1.2.1"], "requires": [], "license": "MIT", "license_risk": "low", "vulns": [], "risk": "none", "inherited_risk": "none", "descendant_count": 0, "security_check": "checked"}], "edges": [{"source": "__project__", "target": "axios@0.21.1"}, {"source": "__project__", "target": "express@4.18.2"}, {"source": "__project__", "target": "lodash@4.17.20"}, {"source": "accepts@1.3.8", "target": "mime-types@2.1.35"}, {"source": "axios@0.21.1", "target": "follow-redirects@1.14.0"}, {"source": "body-parser@1.20.1", "target": "bytes@3.1.2"}, {"source": "body-parser@1.20.1", "target": "debug@2.6.9"}, {"source": "body-parser@1.20.1", "target": "http-errors@2.0.0"}, {"source": "body-parser@1.20.1", "target": "iconv-lite@0.4.24"}, {"source": "body-parser@1.20.1", "target": "qs@6.11.0"}, {"source": "body-parser@1.20.1", "target": "raw-body@2.5.1"}, {"source": "call-bind@1.0.2", "target": "function-bind@1.1.1"}, {"source": "call-bind@1.0.2", "target": "get-intrinsic@1.2.1"}, {"source": "debug@2.6.9", "target": "ms@2.0.0"}, {"source": "express@4.18.2", "target": "accepts@1.3.8"}, {"source": "express@4.18.2", "target": "body-parser@1.20.1"}, {"source": "express@4.18.2", "target": "cookie@0.5.0"}, {"source": "express@4.18.2", "target": "debug@2.6.9"}, {"source": "express@4.18.2", "target": "path-to-regexp@0.1.7"}, {"source": "express@4.18.2", "target": "qs@6.11.0"}, {"source": "express@4.18.2", "target": "send@0.18.0"}, {"source": "express@4.18.2", "target": "serve-static@1.15.0"}, {"source": "get-intrinsic@1.2.1", "target": "function-bind@1.1.1"}, {"source": "get-intrinsic@1.2.1", "target": "has-symbols@1.0.3"}, {"source": "http-errors@2.0.0", "target": "depd@2.0.0"}, {"source": "http-errors@2.0.0", "target": "inherits@2.0.4"}, {"source": "http-errors@2.0.0", "target": "setprototypeof@1.2.0"}, {"source": "http-errors@2.0.0", "target": "statuses@2.0.1"}, {"source": "http-errors@2.0.0", "target": "toidentifier@1.0.1"}, {"source": "iconv-lite@0.4.24", "target": "safer-buffer@2.1.2"}, {"source": "mime-types@2.1.35", "target": "mime-db@1.52.0"}, {"source": "qs@6.11.0", "target": "side-channel@1.0.4"}, {"source": "raw-body@2.5.1", "target": "bytes@3.1.2"}, {"source": "raw-body@2.5.1", "target": "http-errors@2.0.0"}, {"source": "raw-body@2.5.1", "target": "iconv-lite@0.4.24"}, {"source": "send@0.18.0", "target": "debug@2.6.9"}, {"source": "send@0.18.0", "target": "http-errors@2.0.0"}, {"source": "send@0.18.0", "target": "mime@1.6.0"}, {"source": "send@0.18.0", "target": "ms@2.1.3"}, {"source": "send@0.18.0", "target": "statuses@2.0.1"}, {"source": "serve-static@1.15.0", "target": "send@0.18.0"}, {"source": "side-channel@1.0.4", "target": "call-bind@1.0.2"}, {"source": "side-channel@1.0.4", "target": "get-intrinsic@1.2.1"}, {"source": "side-channel@1.0.4", "target": "object-inspect@1.12.3"}]};
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var ROOT = '__project__';
+  var RANK = { none: 0, low: 1, medium: 2, high: 3, critical: 4 };
+  var COLLAPSE_ABOVE = 50, NODE_W = 250, NODE_H = 44, COL_W = 320, ROW_H = 56, PAD = 24;
+
+  var G, byId = {}, treeParent = {}, treeKids = {}, sizes = {};
+  var state = { collapsed: new Set(), problems: false, query: '', selected: null, zoom: 1 };
+  var nodeEls = {}, edgeEls = [], current = { P: null, pos: {} };
+
+  function $(id) { return document.getElementById(id); }
+  function h(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === 'text') e.textContent = attrs[k];
+      else if (k === 'class') e.className = attrs[k];
+      else if (k === 'onclick') e.addEventListener('click', attrs[k]);
+      else e.setAttribute(k, attrs[k]);
+    });
+    (kids || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function s(tag, attrs, text) {
+    var e = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function label(id) { var n = byId[id]; return id === ROOT ? 'your project' : n.name + (n.version ? ' ' + n.version : ''); }
+  function trunc(t, max) { return t.length > max ? t.slice(0, max - 1) + '…' : t; }
+  function hasProblem(n) { return n.vulns.length > 0 || RANK[n.risk] >= 2 || RANK[n.inherited_risk] >= 2; }
+
+  // ---------- data ----------
+  function prepare(graph) {
+    if (!graph || graph.schema_version !== 1 || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+      throw new Error('unsupported graph data (expected schema_version 1)');
+    }
+    G = graph;
+    G.nodes.forEach(function (n) { byId[n.id] = n; treeKids[n.id] = []; });
+    G.nodes.forEach(function (n) {
+      if (n.id === ROOT) return;
+      var parents = (n.required_by || []).filter(function (p) { return byId[p] && byId[p].depth === n.depth - 1; }).sort();
+      treeParent[n.id] = parents.length ? parents[0] : ROOT;
+      treeKids[treeParent[n.id]].push(n.id);
+    });
+    Object.keys(treeKids).forEach(function (id) {
+      treeKids[id].sort(function (a, b) { return byId[a].name.toLowerCase() < byId[b].name.toLowerCase() ? -1 : 1; });
+    });
+    (function size(id) {
+      var total = 1;
+      treeKids[id].forEach(function (k) { total += size(k); });
+      sizes[id] = total;
+      return total;
+    })(ROOT);
+    (function collapseBig(id) {
+      treeKids[id].forEach(function (k) {
+        if (sizes[k] > COLLAPSE_ABOVE && treeKids[k].length) state.collapsed.add(k);
+        else collapseBig(k);
+      });
+    })(ROOT);
+  }
+
+  function ancestors(ids) {
+    var seen = new Set(), stack = ids.slice();
+    while (stack.length) {
+      var id = stack.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ((byId[id] && byId[id].required_by) || []).forEach(function (p) { stack.push(p); });
+    }
+    return seen;
+  }
+  function filterSet() {
+    if (!state.problems && !state.query) return null;
+    var q = state.query.toLowerCase();
+    var hits = G.nodes.filter(function (n) {
+      return n.id !== ROOT && (!state.problems || hasProblem(n)) && (!q || n.name.toLowerCase().indexOf(q) !== -1);
+    });
+    var set = ancestors(hits.map(function (n) { return n.id; }));
+    set.add(ROOT);
+    set.hits = hits.length;
+    return set;
+  }
+
+  // ---------- layout + drawing ----------
+  function render() {
+    var P = filterSet(), svg = $('svg'), pos = {}, order = [], row = 0;
+    function kidsOf(id) {
+      var ks = treeKids[id];
+      if (P) return ks.filter(function (k) { return P.has(k); });
+      return state.collapsed.has(id) ? [] : ks;
+    }
+    function place(id) {
+      var ks = kidsOf(id), y;
+      if (!ks.length) y = row++;
+      else { var ys = ks.map(place); y = (ys[0] + ys[ys.length - 1]) / 2; }
+      pos[id] = { x: PAD + byId[id].depth * COL_W, y: PAD + y * ROW_H };
+      order.push(id);
+      return y;
+    }
+    place(ROOT);
+    current = { P: P, pos: pos };
+
+    var empty = $('empty');
+    empty.hidden = true;
+    if (P && !P.hits) { empty.textContent = 'No packages match. Try a different search, or untick the problems filter.'; empty.hidden = false; }
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    nodeEls = {}; edgeEls = [];
+    var width = PAD * 2 + (G.summary.max_depth) * COL_W + NODE_W + 20, height = PAD * 2 + Math.max(row, 1) * ROW_H;
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    svg.setAttribute('width', Math.round(width * state.zoom));
+    svg.setAttribute('height', Math.round(height * state.zoom));
+
+    var edgesG = s('g'), nodesG = s('g');
+    svg.appendChild(edgesG); svg.appendChild(nodesG);
+
+    function edge(src, dst, extra) {
+      var a = pos[src], b = pos[dst];
+      if (!a || !b) return;
+      var x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2;
+      var dx = Math.max(Math.abs(x2 - x1) / 2, 40);
+      var p = s('path', { 'class': 'edge' + (extra ? ' extra' : ''), d: 'M' + x1 + ' ' + y1 + ' C' + (x1 + dx) + ' ' + y1 + ',' + (x2 - dx) + ' ' + y2 + ',' + x2 + ' ' + y2 });
+      edgesG.appendChild(p);
+      edgeEls.push({ el: p, src: src, dst: dst });
+    }
+    order.forEach(function (id) {
+      kidsOf(id).forEach(function (k) { edge(id, k, false); });
+    });
+    order.forEach(function (id) {
+      if (id === ROOT) return;
+      (byId[id].required_by || []).forEach(function (p) {
+        if (p !== ROOT && p !== treeParent[id] && pos[p]) edge(p, id, true);
+      });
+    });
+
+    var q = state.query.toLowerCase();
+    order.forEach(function (id) {
+      var n = byId[id], p = pos[id], isRoot = id === ROOT;
+      var cls = 'node';
+      if (isRoot) cls += ' project';
+      else {
+        if (n.risk !== 'none') cls += ' risk-' + n.risk;
+        else if (RANK[n.inherited_risk] >= 2) cls += ' inh-' + n.inherited_risk;
+        if (q && n.name.toLowerCase().indexOf(q) !== -1) cls += ' match';
+      }
+      if (state.selected === id) cls += ' sel';
+      var g = s('g', { 'class': cls, 'data-id': id, transform: 'translate(' + p.x + ',' + p.y + ')', tabindex: '0', role: 'button', 'aria-label': label(id) + (isRoot ? '' : '. ' + statusText(n)) });
+      g.appendChild(s('rect', { 'class': 'body', width: NODE_W, height: NODE_H, rx: 9 }));
+      if (!isRoot) g.appendChild(s('rect', { 'class': 'stripe', x: 0, y: 0, width: 6, height: NODE_H, rx: 3 }));
+      var ver = !isRoot && n.version ? (/^\d/.test(n.version) ? 'v' : '') + n.version : '', verShown = trunc(ver, 14);
+      var verW = ver ? Math.round(verShown.length * 6.6 + 14) : 0;
+      var nameMax = isRoot ? 24 : Math.max(6, Math.floor((NODE_W - 16 - verW - 26) / 7.4));
+      g.appendChild(s('text', { 'class': 'name', x: 16, y: isRoot ? 27 : 19 }, isRoot ? 'Your project: ' + trunc(n.name, 20) : trunc(n.name, nameMax)));
+      if (ver) {
+        // The version sits in its own pill so it is the second thing you read, not small print.
+        g.appendChild(s('rect', { 'class': 'verbox', x: NODE_W - 20 - verW, y: 5, width: verW, height: 18, rx: 9 }));
+        g.appendChild(s('text', { 'class': 'ver', x: NODE_W - 20 - verW / 2, y: 18 }, verShown));
+      }
+      if (!isRoot) g.appendChild(s('text', { 'class': 'meta', x: 16, y: 35 }, trunc(statusText(n), 38)));
+      g.appendChild(s('title', {}, isRoot ? n.name : n.name + (n.version ? ' ' + n.version : '')));
+      g.addEventListener('click', function () { select(id); });
+      g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(id); } });
+      g.addEventListener('mouseenter', function () { highlight(id); });
+      g.addEventListener('mouseleave', function () { highlight(state.selected); });
+      nodesG.appendChild(g);
+      nodeEls[id] = g;
+
+      if (!P && treeKids[id].length) {
+        var hidden = state.collapsed.has(id);
+        var t = s('g', { 'class': 'toggle', transform: 'translate(' + (p.x + NODE_W) + ',' + (p.y + NODE_H / 2) + ')', role: 'button', tabindex: '0',
+          'aria-label': (hidden ? 'Show' : 'Hide') + ' what ' + label(id) + ' brings in' });
+        t.appendChild(s('circle', { r: 13 }));
+        t.appendChild(s('text', {}, hidden ? '+' + Math.min(sizes[id] - 1, 999) : '−'));
+        function flip(e) { e.stopPropagation(); if (hidden) state.collapsed.delete(id); else state.collapsed.add(id); render(); }
+        t.addEventListener('click', flip);
+        t.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(e); } });
+        nodesG.appendChild(t);
+      }
+    });
+    highlight(state.selected);
+  }
+
+  function statusText(n) {
+    if (n.vulns.length) return n.risk.charAt(0).toUpperCase() + n.risk.slice(1) + ' security risk';
+    if (n.license_risk === 'high') return 'Licence needs review';
+    if (RANK[n.inherited_risk] >= 2) return 'Needs a risky package';
+    if (n.license_risk === 'unknown') return 'Licence unknown';
+    if (n.license_risk === 'medium') return 'Licence has conditions';
+    return 'No known problems';
+  }
+
+  function highlight(id) {
+    var svg = $('svg');
+    if (!id || !byId[id]) {
+      svg.classList.remove('hovering');
+      Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.remove('hl'); });
+      edgeEls.forEach(function (e) { e.el.classList.remove('hl'); });
+      return;
+    }
+    var chain = ancestors([id]);
+    svg.classList.add('hovering');
+    Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('hl', chain.has(k)); });
+    edgeEls.forEach(function (e) { e.el.classList.toggle('hl', chain.has(e.src) && chain.has(e.dst)); });
+  }
+
+  // ---------- selection + panel ----------
+  function select(id) {
+    state.selected = id;
+    Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('sel', k === id); });
+    highlight(id);
+    renderPanel(id);
+  }
+  function jump(id) {
+    if (current.P && !current.P.has(id)) {
+      state.problems = false; state.query = '';
+      $('opt-problems').checked = false; $('opt-search').value = '';
+    }
+    for (var a = treeParent[id]; a && a !== ROOT; a = treeParent[a]) state.collapsed.delete(a);
+    state.selected = id;
+    render();
+    renderPanel(id);
+    if (nodeEls[id] && nodeEls[id].scrollIntoView) nodeEls[id].scrollIntoView({ block: 'center', inline: 'center' });
+  }
+  function linkTo(id) { return h('button', { type: 'button', 'class': 'link', text: label(id), onclick: function () { jump(id); } }); }
+  function linkList(ids, limit) {
+    var items = ids.slice(0, limit).map(function (i) { return h('li', {}, [linkTo(i)]); });
+    if (ids.length > limit) items.push(h('li', { text: '… and ' + (ids.length - limit) + ' more' }));
+    return h('ul', {}, items);
+  }
+  function section(title, nodes) { return [h('h3', { text: title })].concat(nodes); }
+  function descendants(id) {
+    var seen = new Set(), stack = (byId[id].requires || []).slice();
+    while (stack.length) { var c = stack.pop(); if (seen.has(c) || c === id) continue; seen.add(c); stack = stack.concat(byId[c].requires || []); }
+    return Array.from(seen);
+  }
+
+  function renderPanel(id) {
+    var panel = $('panel'), n = byId[id], out = [];
+    while (panel.firstChild) panel.removeChild(panel.firstChild);
+    if (id === ROOT) {
+      panel.appendChild(h('h2', { text: 'Your project' }));
+      panel.appendChild(h('p', { text: 'You ask for ' + plural(G.summary.direct, 'package', 'packages') + ' directly. Everything else is pulled in by those.' }));
+      return;
+    }
+    out.push(h('h2', {}, [n.name + ' ', n.version ? h('span', { 'class': 'badge', text: n.version }) : null]));
+    out.push(h('p', { text: statusText(n) + '.' }));
+
+    var others = (n.required_by || []).filter(function (p) { return p !== ROOT; });
+    if (n.direct) {
+      out = out.concat(section('Where it comes from', [h('p', { text: 'You asked for this package yourself.' })]));
+      if (others.length) out.push(h('p', { text: 'It is also needed by:' }), linkList(others, 8));
+    } else if (!others.length) {
+      out = out.concat(section('Where it comes from', [
+        h('p', { text: 'Your project did not ask for this directly, and the lockfile does not say what needs it.' })
+      ]));
+    } else {
+      var route = [], c = id;
+      while (c && c !== ROOT) { route.unshift(label(c)); c = treeParent[c]; }
+      route.unshift('your project');
+      out = out.concat(section('Where it comes from', [
+        h('p', { text: 'Your project did not ask for this. It was brought in by:' }), linkList(others, 8),
+        h('p', { text: 'Route: ' + route.join(' → ') })
+      ]));
+    }
+
+    var kids = n.requires || [];
+    out = out.concat(section('What it brings in', kids.length
+      ? [h('p', { text: 'It needs ' + plural(kids.length, 'package', 'packages') + ' directly (' + n.descendant_count + ' counting everything below it):' }), linkList(kids, 8)]
+      : [h('p', { text: 'It does not need any other packages.' })]));
+
+    var licText;
+    if (n.license_risk === 'high') licText = n.license + ': this licence has strict sharing conditions. Ask your legal team before shipping it inside a product.';
+    else if (n.license_risk === 'unknown' || n.license === 'UNKNOWN') licText = 'We could not work out the licence for this package. It is worth checking before you distribute your software.';
+    else if (n.license_risk === 'low') licText = n.license + ': a permissive licence, generally fine for commercial use.';
+    else licText = n.license + ': has some conditions, so read it before relying on it.';
+    out = out.concat(section('Licence', [h('p', { text: licText })]));
+
+    var sec, check = n.security_check || G.vulnerability_check;
+    if (n.vulns.length) {
+      sec = [h('ul', {}, n.vulns.map(function (v) {
+        return h('li', { text: v.id + ' (' + v.severity + ') — ' + (v.fix_version ? 'fixed in version ' + v.fix_version + '.' : 'no fixed version is known yet.') });
+      }))];
+    } else if (check === 'offline') {
+      sec = [h('p', { text: 'Not checked: the security look-up was turned off (offline run).' })];
+    } else if (check === 'failed') {
+      sec = [h('p', { text: 'Not checked: the security look-up failed.' })];
+    } else if (check === 'no_version') {
+      sec = [h('p', { text: 'Not checked: no exact version is known for this package, so it could not be looked up.' })];
+    } else if (check === 'checked' || check === 'online') {
+      sec = [h('p', { text: 'No high or critical security problems were found.' })];
+    } else {
+      sec = [h('p', { text: 'No security problems are listed for this package.' })];
+    }
+    out = out.concat(section('Security', sec));
+
+    if (RANK[n.inherited_risk] >= 2) {
+      var risky = descendants(id).filter(function (d) { return hasProblem(byId[d]); })
+        .sort(function (a, b) { return RANK[byId[b].risk] - RANK[byId[a].risk]; });
+      out = out.concat(section('Risk further down', [
+        h('p', { text: 'This package may look fine, but something further down the chain has a ' + n.inherited_risk + ' problem:' }), linkList(risky, 6)
+      ]));
+    }
+    out.forEach(function (e) { panel.appendChild(e); });
+  }
+
+  // ---------- page chrome ----------
+  function renderChrome() {
+    var sm = G.summary;
+    $('manifest').textContent = G.manifest || '';
+    var text;
+    if (!sm.total) text = 'This project does not list any packages.';
+    else {
+      text = 'Your project uses ' + plural(sm.direct, 'package', 'packages') + ' directly.';
+      if (G.has_lockfile) {
+        if (sm.transitive && G.edges_known === false) text += ' ' + sm.transitive + ' more ' + (sm.transitive === 1 ? 'is' : 'are') + ' listed in the lockfile, which does not say what needs them.';
+        else if (sm.transitive) text += ' ' + sm.transitive + ' more ' + (sm.transitive === 1 ? 'is' : 'are') + ' brought in behind the scenes (up to ' + plural(sm.max_depth, 'level', 'levels') + ' deep).';
+        else if (G.edges_known !== false) text += ' Nothing else is brought in behind them.';
+      }
+      var check = G.vulnerability_check;
+      if (sm.vulnerable) text += sm.vulnerable === 1 ? ' 1 package has a known security problem.' : ' ' + sm.vulnerable + ' packages have known security problems.';
+      if (check === 'offline') text += ' Security problems were not checked (the look-up was turned off).';
+      else if (check === 'failed') text += ' The security look-up failed, so security problems were not checked.';
+      else if (!sm.vulnerable && check === 'online') text += ' No high or critical security problems were found.';
+      if (sm.risky_licenses) text += ' ' + plural(sm.risky_licenses, 'package has a licence', 'packages have licences') + ' that need review.';
+      if (sm.unknown_licenses) text += ' We could not determine the licence of ' + plural(sm.unknown_licenses, 'package', 'packages') + '.';
+    }
+    $('summary').textContent = text;
+    var notes = $('notes');
+    (G.notes || []).forEach(function (t) { notes.appendChild(h('p', { text: t })); });
+    if (G.vulnerability_check === 'offline') notes.appendChild(h('p', { text: 'The security look-up was turned off, so known security problems were not checked. Re-run with --network for a complete check.' }));
+    if (G.vulnerability_check === 'failed') notes.appendChild(h('p', { text: 'The security look-up failed (no internet connection, or the service could not be reached), so known security problems were not checked. Try again with --network.' }));
+  }
+
+  function bind() {
+    $('opt-search').addEventListener('input', function (e) { state.query = e.target.value.trim(); render(); });
+    $('opt-problems').addEventListener('change', function (e) { state.problems = e.target.checked; render(); });
+    $('btn-expand').addEventListener('click', function () { state.collapsed.clear(); render(); });
+    $('btn-collapse').addEventListener('click', function () {
+      state.collapsed.clear();
+      G.nodes.forEach(function (n) { if (n.id !== ROOT && treeKids[n.id].length) state.collapsed.add(n.id); });
+      render();
+    });
+    $('zoomin').addEventListener('click', function () { state.zoom = Math.min(2, state.zoom + 0.2); render(); });
+    $('zoomout').addEventListener('click', function () { state.zoom = Math.max(0.4, state.zoom - 0.2); render(); });
+  }
+
+  function applyHash() {
+    var params = (location.hash || '').replace(/^#/, '').split('&').filter(Boolean), pick = null;
+    params.forEach(function (p) {
+      var kv = p.split('='), key = kv[0], raw = kv.slice(1).join('='), val = raw;
+      try { val = decodeURIComponent(raw); } catch (e) { /* keep the raw text rather than break the report */ }
+      if (key === 'problems') { state.problems = true; $('opt-problems').checked = true; }
+      else if (key === 'expand') state.collapsed.clear();
+      else if (key === 'q') { state.query = val; $('opt-search').value = val; }
+      else if (key === 'select') pick = val;
+    });
+    return pick;
+  }
+
+  function centreOn(id) {
+    var stage = $('stage'), p = current.pos[id];
+    if (!p) return;
+    stage.scrollLeft = 0;
+    stage.scrollTop = Math.max(0, (p.y + NODE_H / 2) * state.zoom - stage.clientHeight / 2);
+  }
+
+  function start(graph) {
+    prepare(graph);
+    renderChrome();
+    if (!G.summary.total) {
+      var empty = $('empty');
+      empty.textContent = 'This project does not list any dependencies, so there is nothing to draw.';
+      empty.hidden = false;
+      return;
+    }
+    $('controls').hidden = false; $('legend').hidden = false;
+    $('svg').removeAttribute('hidden'); // SVGElement has no .hidden property
+    bind();
+    var pick = applyHash();
+    render();
+    if (pick && byId[pick]) jump(pick);
+    else centreOn(ROOT);
+  }
+
+  function fail(err) {
+    var box = $('error');
+    box.textContent = 'This report could not be displayed: ' + (err && err.message ? err.message : err);
+    box.hidden = false;
+    document.body.dataset.status = 'error: ' + (err && err.message ? err.message : err);
+  }
+
+  try {
+    if (EMBEDDED) { start(EMBEDDED); document.body.dataset.status = 'ok'; }
+    else {
+      fetch('graph.json').then(function (r) { if (!r.ok) throw new Error('graph.json not found'); return r.json(); })
+        .then(function (data) { start(data); document.body.dataset.status = 'ok'; })
+        .catch(fail);
+    }
+  } catch (err) { fail(err); }
+})();
+</script>
+</body>
+</html>

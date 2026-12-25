@@ -35,12 +35,17 @@ dependencies = [
 [project.optional-dependencies]
 openai = ["openai", "tiktoken"]
 ollama = []  # vi anropar Ollama via HTTP
+mcp = ["mcp>=1.9,<2"]
 
 [project.scripts]
 noor = "noorlytics.cli.run:cli"
+noor-mcp = "noorlytics.mcp_server:main"
 
 [tool.setuptools]
 include-package-data = true
+
+[tool.setuptools.package-data]
+noorlytics = ["graph_viewer/*.html", "templates/*"]
 
 [tool.setuptools.packages.find]
 include = ["noorlytics*"]

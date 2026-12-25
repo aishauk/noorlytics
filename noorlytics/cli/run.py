@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import difflib
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, UTC
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ from noorlytics.analyze_dependencies import (
     transform_analysis_to_findings,
 )
 from noorlytics.findings import FindingsCollection, FindingType
+from noorlytics.dependency_graph import build_dependency_graph
+from noorlytics.graph_report import write_graph_html
 from noorlytics.assessment import (
     AssessmentEngine,
     CustomerContext,
@@ -804,7 +807,8 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
     if known_vulns:
         render_vulns_cli(known_vulns)
 
-    # 3) Spara JSON-rapport
+    # 3) Spara JSON-rapport (inkl. beroendegrafen för visualisering)
+    result["dependency_graph"] = build_dependency_graph(result)
     out_json = state.reports_dir / f"{manifest.name}.deps.json"
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -940,6 +944,73 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
                 failed_results = [r for r in upgrade_results if r.status.value == "failed"]
                 _display_failed_remediations(failed_results, "Failed Dependency Upgrades")
 
+
+
+@cli.command("deps-graph")
+@click.argument("manifest", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--offline",
+    "allow_network",
+    flag_value=False,
+    default=False,
+    help="Use only local metadata and lockfiles (default). Security look-ups are skipped.",
+)
+@click.option(
+    "--network",
+    "allow_network",
+    flag_value=True,
+    help="Allow live registry and OSV lookups so known security problems are included.",
+)
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Where to write the HTML report (default: reports/<manifest>.graph.html).")
+@click.option("--json", "write_json", is_flag=True, help="Also write the graph data as JSON next to the HTML file.")
+@click.option("--open/--no-open", "open_browser", default=False, help="Open the report in your browser when done.")
+@click.pass_obj
+def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optional[Path], write_json: bool, open_browser: bool):
+    """Draw a dependency map that anyone can read.
+
+    Creates ONE self-contained HTML file (no server, nothing leaves your machine)
+    showing the packages your project uses, what each of them brings in, and
+    where the risks are, explained in plain language.
+
+    Recursive (transitive) dependencies need a lockfile next to the manifest:
+    package-lock.json, uv.lock, poetry.lock or Pipfile.lock.
+
+    EXAMPLES:
+    - noor deps-graph pyproject.toml
+    - noor deps-graph package.json --network --open
+    - noor deps-graph requirements.txt -o map.html --json
+    """
+    try:
+        result = analyze_dependencies_file(manifest, allow_network=allow_network)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise click.ClickException(f"Could not read dependencies or lockfile for {manifest.name}: {exc}")
+
+    graph = build_dependency_graph(result)
+    out = output or (state.reports_dir / f"{manifest.name}.graph.html")
+    write_graph_html(graph, out)
+
+    summary = graph["summary"]
+    click.echo(click.style(f"🗺️  Dependency map saved → {out}", fg="green", bold=True))
+    line = (
+        f"   {summary['direct']} package{'s' if summary['direct'] != 1 else ''} used directly, "
+        f"{summary['transitive']} brought in behind the scenes"
+    )
+    check = graph["vulnerability_check"]
+    line += f", {summary['vulnerable']} with known security problems." if check == "online" or summary["vulnerable"] else "."
+    click.echo(line)
+    for note in graph["notes"]:
+        click.echo(click.style(f"   ⚠️  {note}", fg="yellow"))
+    if check == "offline":
+        click.echo(click.style("   ℹ️  Offline run: security problems were not looked up. Add --network for a full check.", fg="cyan"))
+    elif check == "failed":
+        click.echo(click.style("   ⚠️  The security look-up failed, so security problems were not checked. Try again later.", fg="yellow"))
+    if write_json:
+        json_path = Path(out).with_suffix(".json")
+        json_path.write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
+        click.echo(f"   Graph data → {json_path}")
+    if open_browser:
+        webbrowser.open(Path(out).resolve().as_uri())
 
 
 @cli.command("gdpr")

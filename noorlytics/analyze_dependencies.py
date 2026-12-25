@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
+from urllib.parse import quote
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -133,8 +136,8 @@ def parse_pyproject(text: str) -> List[Tuple[str, Optional[str]]]:
                 continue
             version_match = re.search(r"==\s*([A-Za-z0-9_.+-]+)", match.group(2))
             parsed.append((match.group(1), version_match.group(1) if version_match else None))
-        if dependencies:
-            return parsed
+        if dependencies or "project" in data or "tool" in data:
+            return parsed  # a real pyproject with no dependencies is an empty list, not a text file
 
     pkgs: List[Tuple[str, Optional[str]]] = []
 
@@ -451,6 +454,9 @@ def render_notes_cli(notes_sections: Dict[str, List[str]], license_risk: List[Di
 
 # ---------------- Transitives lockfiles ----------------
 
+PROJECT_NODE_ID = "__project__"  # synthetic graph root; edges from it mark the project's direct dependencies
+
+
 def _package_key(name: str, version: Optional[str]) -> str:
     return f"{_normalize_package_name(name)}@{version or ''}"
 
@@ -458,7 +464,12 @@ def _package_key(name: str, version: Optional[str]) -> str:
 def _resolve_lock_graph(
     records: List[Dict[str, Any]],
     direct_dependencies: Optional[List[Dict[str, Any]]],
-) -> List[Dict[str, Optional[str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]]]:
+    """Walk the lockfile graph from the direct dependencies.
+
+    Returns the reachable packages plus the parent -> child edges between them
+    (ids are ``_package_key`` values). Edges are de-duplicated and cycle-safe.
+    """
     by_name: Dict[str, List[Dict[str, Any]]] = {}
     by_key: Dict[str, Dict[str, Any]] = {}
     for record in records:
@@ -480,11 +491,26 @@ def _resolve_lock_graph(
             if record.get("root")
         ]
     pending: List[Dict[str, Any]] = []
+    edges: Dict[Tuple[str, str], Dict[str, str]] = {}
+    # With no declared dependencies the walk starts from the lockfile's own virtual project package.
+    # That package IS the project, so it is not reported as a dependency of itself.
+    virtual_keys = (
+        {_package_key(r["name"], r.get("version")) for r in records if r.get("root") and r.get("name")}
+        if direct_dependencies is not None and not direct_dependencies else set()
+    )
     for dependency in roots:
         candidates = by_name.get(_normalize_package_name(dependency["name"]), [])
         hinted_version = dependency.get("version")
         exact = [r for r in candidates if hinted_version and r.get("version") == hinted_version]
-        pending.extend(exact or candidates)
+        chosen = exact or candidates
+        if len(chosen) > 1:
+            # npm: the project's own dependency is the top-level install, not a nested copy.
+            top_level = [r for r in chosen if r.get("location") == f"node_modules/{r['name']}"]
+            chosen = top_level or chosen
+        pending.extend(chosen)
+        if direct_dependencies:
+            for record in chosen:
+                edges.setdefault((PROJECT_NODE_ID, _package_key(record["name"], record.get("version"))), {})
 
     visited: set[str] = set()
     resolved: List[Dict[str, Optional[str]]] = []
@@ -499,6 +525,7 @@ def _resolve_lock_graph(
             exact = by_key.get(_package_key(child["name"], child.get("version")))
             if exact is not None:
                 pending.append(exact)
+                edges.setdefault((key, _package_key(exact["name"], exact.get("version"))), {})
             else:
                 candidates = by_name.get(_normalize_package_name(child["name"]), [])
                 constraint = child.get("constraint") or child.get("version")
@@ -551,13 +578,21 @@ def _resolve_lock_graph(
                     except (InvalidSpecifier, InvalidVersion):
                         pass
                 pending.extend(candidates)
-    return resolved
+                for candidate in candidates:
+                    edges.setdefault((key, _package_key(candidate["name"], candidate.get("version"))), {})
+    if virtual_keys:
+        resolved = [r for r in resolved if _package_key(r["name"], r.get("version")) not in virtual_keys]
+        edges = {
+            (PROJECT_NODE_ID if src in virtual_keys else src, dst): {}
+            for (src, dst) in edges if dst not in virtual_keys
+        }
+    return resolved, [{"source": s, "target": t} for (s, t) in edges]
 
 
 def _collect_node_transitives(
     lock_path: Path,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
     try:
         data = json.loads(lock_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -609,31 +644,38 @@ def _collect_node_transitives(
                         children.append({"name": child["name"], "version": child.get("version")})
             record["dependencies"] = children
     else:
-        def add_legacy_dependencies(dependencies: Dict[str, Any]) -> None:
-            for name, metadata in dependencies.items():
-                if not isinstance(metadata, dict):
-                    continue
-                record = {
-                    "name": name,
-                    "version": metadata.get("version"),
-                    "dependencies": [],
-                }
+        def add_legacy_dependencies(dependencies: Dict[str, Any], outer_scopes: List[Dict[str, Any]]) -> None:
+            # lockfileVersion 1: "dependencies" only nests conflicting copies; what a package
+            # needs is in "requires" and is found in the nearest enclosing scope (npm hoisting).
+            local = {n: m for n, m in dependencies.items() if isinstance(m, dict)}
+            local_records: Dict[str, Dict[str, Any]] = {}
+            for name, metadata in local.items():
+                record = {"name": name, "version": metadata.get("version"), "dependencies": []}
                 records.append(record)
-                record["dependencies"] = [
-                    {"name": child, "version": child_metadata.get("version")}
-                    for child, child_metadata in (metadata.get("dependencies") or {}).items()
-                    if isinstance(child_metadata, dict)
-                ]
-                add_legacy_dependencies(metadata.get("dependencies") or {})
+                local_records[name] = record
+            scopes = outer_scopes + [local]
+            for name, metadata in local.items():
+                nested_raw = metadata.get("dependencies") or {}
+                nested = {n: m for n, m in nested_raw.items() if isinstance(m, dict)}
+                add_legacy_dependencies(nested_raw, scopes)
+                wanted = list(dict.fromkeys(list(nested) + list(metadata.get("requires") or {})))
+                children = []
+                for child in wanted:
+                    for scope in reversed(scopes + [nested]):
+                        if child in scope:
+                            children.append({"name": child, "version": scope[child].get("version")})
+                            break
+                local_records[name]["dependencies"] = children
 
-        add_legacy_dependencies(data.get("dependencies") or {})
+        add_legacy_dependencies(data.get("dependencies") or {}, [])
 
     src = [{
         "type": "node-lockfile",
         "path": str(lock_path)
     }]
 
-    return _resolve_lock_graph(records, direct_dependencies), src
+    resolved, edges = _resolve_lock_graph(records, direct_dependencies)
+    return resolved, src, edges
 
 
 def _load_toml(path: Path) -> Dict[str, Any]:
@@ -652,7 +694,7 @@ def _collect_python_lock_transitives(
     lock_path: Path,
     lock_type: str,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
     records: List[Dict[str, Any]] = []
     if lock_type == "pipenv":
         data = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -705,7 +747,16 @@ def _collect_python_lock_transitives(
         "path": str(lock_path)
     }]
 
-    return _resolve_lock_graph(records, direct_dependencies), src
+    resolved, edges = _resolve_lock_graph(records, direct_dependencies)
+    if lock_type == "pipenv" and not any(r["dependencies"] for r in records):
+        # Pipfile.lock does not record who needs whom: show every locked package, but say the chain is unknown.
+        seen = {_package_key(r["name"], r.get("version")) for r in resolved}
+        resolved += [
+            {"name": r["name"], "version": r.get("version")}
+            for r in records if _package_key(r["name"], r.get("version")) not in seen
+        ]
+        src[0]["edges_known"] = False
+    return resolved, src, edges
 
 
 def _expand_from_lockfiles(
@@ -713,13 +764,27 @@ def _expand_from_lockfiles(
     eco: str,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]]]:
+    """Resolved transitive packages and lockfile sources (no edges)."""
+    resolved, sources, _edges = _expand_from_lockfiles_with_edges(project_root, eco, direct_dependencies)
+    return resolved, sources
+
+
+def _expand_from_lockfiles_with_edges(
+    project_root: Path,
+    eco: str,
+    direct_dependencies: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
+    """Like ``_expand_from_lockfiles`` but also returns parent -> child edges."""
     if eco == "node":
         p = project_root / "package-lock.json"
 
         if p.exists():
-            return _collect_node_transitives(p, direct_dependencies)
+            try:
+                return _collect_node_transitives(p, direct_dependencies)
+            except (AttributeError, TypeError, KeyError) as exc:
+                raise ValueError(f"Could not read dependency lockfile {p}: unexpected structure ({exc})") from exc
 
-        return [], []
+        return [], [], []
 
     if eco == "python":
         for lock, lock_type in (
@@ -732,12 +797,12 @@ def _expand_from_lockfiles(
             if p.exists():
                 try:
                     return _collect_python_lock_transitives(p, lock_type, direct_dependencies)
-                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                except (OSError, ValueError, AttributeError, TypeError, KeyError, json.JSONDecodeError) as exc:
                     raise ValueError(f"Could not read dependency lockfile {p}: {exc}") from exc
 
-        return [], []
+        return [], [], []
 
-    return [], []
+    return [], [], []
 
 
 # ---------------- Offline license detection ----------------
@@ -906,53 +971,107 @@ def _detect_license_nuget(pkg: str, version_hint: Optional[str], allow_network: 
 
 # ---------------- Vulnerability scanning OSV plus fallbacks ----------------
 
+_CVSS3_WEIGHTS = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "UI": {"N": 0.85, "R": 0.62},
+    "CIA": {"H": 0.56, "L": 0.22, "N": 0.0},
+}
+
+
+def _cvss3_base_score(vector: str) -> Optional[float]:
+    """CVSS v3.x base score from a vector like 'CVSS:3.1/AV:N/AC:L/...' (None if not parseable)."""
+    try:
+        m = dict(part.split(":", 1) for part in vector.split("/")[1:])
+        changed = m["S"] == "C"
+        pr = {"N": 0.85, "L": 0.68 if changed else 0.62, "H": 0.5 if changed else 0.27}[m["PR"]]
+        iss = 1 - ((1 - _CVSS3_WEIGHTS["CIA"][m["C"]]) * (1 - _CVSS3_WEIGHTS["CIA"][m["I"]]) * (1 - _CVSS3_WEIGHTS["CIA"][m["A"]]))
+        impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 if changed else 6.42 * iss
+        exploit = 8.22 * _CVSS3_WEIGHTS["AV"][m["AV"]] * _CVSS3_WEIGHTS["AC"][m["AC"]] * pr * _CVSS3_WEIGHTS["UI"][m["UI"]]
+    except (KeyError, ValueError):
+        return None
+    if impact <= 0:
+        return 0.0
+    total = min((1.08 if changed else 1.0) * (impact + exploit), 10)
+    return math.ceil(round(total * 10, 6)) / 10
+
+
 def _severity_from_osv_vuln(v: Dict[str, Any]) -> str:
-    sev_label = None
+    # 1) The advisory database's own label (GitHub advisories: CRITICAL / HIGH / MODERATE / LOW).
+    db_sev = str((v.get("database_specific") or {}).get("severity") or "").upper()
+    for needle, label in (("CRITICAL", "CRITICAL"), ("HIGH", "HIGH"), ("MODERATE", "MEDIUM"), ("MEDIUM", "MEDIUM"), ("LOW", "LOW")):
+        if needle in db_sev:
+            return label
 
-    for s in v.get("severity") or []:
-        try:
-            score_raw = str(s.get("score", ""))
-
-            m = re.search(r"(\d+\.\d+)", score_raw)
-
-            if not m:
-                continue
-
-            score = float(m.group(1))
-
-            if score >= 9.0:
-                sev_label = "CRITICAL"
-            elif score >= 7.0:
-                sev_label = "HIGH"
-            elif score >= 4.0:
-                sev_label = "MEDIUM"
-            else:
-                sev_label = "LOW"
-
-        except Exception:
-            continue
-
-    if not sev_label:
-        db_sev = (
-            v.get("database_specific", {}).get("severity")
-            or ""
-        )
-
-        db_sev = str(db_sev).upper()
-
-        if "CRITICAL" in db_sev:
-            sev_label = "CRITICAL"
-        elif "HIGH" in db_sev:
-            sev_label = "HIGH"
-        elif "MODERATE" in db_sev or "MEDIUM" in db_sev:
-            sev_label = "MEDIUM"
-        elif "LOW" in db_sev:
-            sev_label = "LOW"
-
-    return sev_label or "UNKNOWN"
+    # 2) Otherwise score the CVSS data. The score field is usually a *vector string*, not a number.
+    best: Optional[float] = None
+    for entry in v.get("severity") or []:
+        raw = str((entry or {}).get("score", "")).strip()
+        if raw.upper().startswith("CVSS:3"):
+            score = _cvss3_base_score(raw)
+        else:
+            try:
+                score = float(raw)
+            except ValueError:
+                score = None
+        if score is not None and (best is None or score > best):
+            best = score
+    if best is None:
+        return "UNKNOWN"
+    return "CRITICAL" if best >= 9.0 else "HIGH" if best >= 7.0 else "MEDIUM" if best >= 4.0 else "LOW"
 
 
-def _osv_querybatch(ecosystem: str, pkgs: List[Tuple[str, Optional[str]]], allow_network: bool = False) -> List[Dict[str, Optional[str]]]:
+def _nearest_fix_version(vuln: Dict[str, Any], installed: Optional[str]) -> Optional[str]:
+    """Lowest fixed version above the installed one (advisories list one fix per release branch)."""
+    fixes: List[str] = []
+    for aff in vuln.get("affected") or []:
+        for rng in aff.get("ranges") or []:
+            for ev in rng.get("events") or []:
+                if ev.get("fixed"):
+                    fixes.append(str(ev["fixed"]))
+    if not fixes:
+        return None
+    try:
+        current = Version(str(installed))
+        above = sorted((Version(f), f) for f in fixes if Version(f) > current)
+        if above:
+            return above[0][1]
+    except InvalidVersion:
+        pass
+    return fixes[0]
+
+
+_OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
+_OSV_MAX_DETAILS = 300
+
+
+def _osv_fetch_details(ids: List[str], failures: Optional[List[str]]) -> Dict[str, Dict[str, Any]]:
+    """The batch endpoint returns only ids; severity and fixed versions live in each advisory."""
+    details: Dict[str, Dict[str, Any]] = {}
+    session = net.session()
+
+    def fetch(vid: str) -> Dict[str, Any]:
+        response = session.get(_OSV_VULN_URL + quote(vid, safe=""), timeout=10)
+        response.raise_for_status()
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {vid: pool.submit(fetch, vid) for vid in ids[:_OSV_MAX_DETAILS]}
+        for vid, future in futures.items():
+            try:
+                details[vid] = future.result()
+            except Exception as exc:
+                if failures is not None:
+                    failures.append(f"{vid}: {type(exc).__name__}: {exc}")
+    return details
+
+
+def _osv_querybatch(
+    ecosystem: str,
+    pkgs: List[Tuple[str, Optional[str]]],
+    allow_network: bool = False,
+    failures: Optional[List[str]] = None,
+) -> List[Dict[str, Optional[str]]]:
     if not allow_network:
         return []
 
@@ -1002,32 +1121,30 @@ def _osv_querybatch(ecosystem: str, pkgs: List[Tuple[str, Optional[str]]], allow
         r.raise_for_status()
         data = r.json()
 
-    except Exception:
+    except Exception as exc:
+        if failures is not None:  # a failed look-up must not look like "no vulnerabilities"
+            failures.append(f"{type(exc).__name__}: {exc}")
         return []
 
     out: List[Dict[str, Optional[str]]] = []
+
+    wanted = list(dict.fromkeys(
+        v["id"] for res in data.get("results", []) for v in (res.get("vulns") or []) if v.get("id")
+    ))
+    details = _osv_fetch_details(wanted, failures) if wanted else {}
 
     for idx, res in enumerate(data.get("results", [])):
         vulns = res.get("vulns") or []
 
         for v in vulns:
             vid = v.get("id") or (v.get("aliases") or [None])[0]
+            if vid in details:
+                v = details[vid]
+            elif vid in wanted:
+                continue  # details could not be fetched: already reported as a failed look-up
             sev_label = _severity_from_osv_vuln(v)
 
-            fix = None
-
-            for aff in v.get("affected") or []:
-                for rng in aff.get("ranges") or []:
-                    for ev in rng.get("events") or []:
-                        if "fixed" in ev:
-                            fix = ev["fixed"]
-                            break
-
-                    if fix:
-                        break
-
-                if fix:
-                    break
+            fix = _nearest_fix_version(v, versions[idx])
 
             out.append({
                 "name": names[idx],
@@ -1137,10 +1254,11 @@ def _dedupe_vulns(vulns: List[Dict[str, Optional[str]]]) -> List[Dict[str, Optio
 
 def _collect_known_vulns(path: Path, eco: str, deps: List[Dict[str, Any]], allow_network: bool = False) -> Tuple[List[Dict[str, Optional[str]]], Dict[str, str]]:
     sources: Dict[str, str] = {}
+    failures: List[str] = []
     vulns: List[Dict[str, Optional[str]]] = []
 
     if eco == "node":
-        osv = _osv_querybatch("npm", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network)
+        osv = _osv_querybatch("npm", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network, failures=failures)
 
         if osv:
             vulns.extend(osv)
@@ -1149,7 +1267,7 @@ def _collect_known_vulns(path: Path, eco: str, deps: List[Dict[str, Any]], allow
             sources["node"] = "offline-local-only"
 
     elif eco == "python":
-        osv = _osv_querybatch("pypi", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network)
+        osv = _osv_querybatch("pypi", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network, failures=failures)
 
         if osv:
             vulns.extend(osv)
@@ -1158,7 +1276,7 @@ def _collect_known_vulns(path: Path, eco: str, deps: List[Dict[str, Any]], allow
             sources["python"] = "offline-local-only"
 
     elif eco == "dotnet":
-        osv = _osv_querybatch("nuget", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network)
+        osv = _osv_querybatch("nuget", [(d["name"], d.get("version")) for d in deps], allow_network=allow_network, failures=failures)
         fallback = _dotnet_fallback_vulns(deps) if allow_network else []
 
         if osv:
@@ -1171,6 +1289,9 @@ def _collect_known_vulns(path: Path, eco: str, deps: List[Dict[str, Any]], allow
 
         if not osv and not fallback:
             sources["dotnet"] = "offline-local-only" if not allow_network else "osv-no-high-critical-found"
+
+    if failures:
+        sources["osv_lookup"] = "failed"
 
     return _dedupe_vulns(vulns), sources
 
@@ -1199,7 +1320,8 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         pairs = parse_packages_config(text)
         deps = [{"name": n, "version": v} for (n, v) in pairs]
 
-    transitive, dependency_sources = _expand_from_lockfiles(path.parent, eco, deps)
+    dependency_roots = [{"name": d["name"], "version": d.get("version")} for d in deps]
+    transitive, dependency_sources, dependency_edges = _expand_from_lockfiles_with_edges(path.parent, eco, deps)
 
     if transitive:
         resolved_names = {_normalize_package_name(d["name"]) for d in transitive}
@@ -1378,6 +1500,10 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         "ecosystem": eco,
         "dependencies": deps,
         "dependency_sources": dependency_sources,
+        "dependency_edges": dependency_edges,
+        "dependency_roots": dependency_roots,
+        "has_lockfile": bool(dependency_sources),
+        "edges_known": all(src.get("edges_known", True) for src in dependency_sources),
         "license_risk": license_risk,
         "license_sources": license_sources,
         "vulnerability_sources": vuln_sources,
