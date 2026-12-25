@@ -6,9 +6,13 @@ Provides SQLite by default, with PostgreSQL support for production scale.
 
 from __future__ import annotations
 
+import getpass
 import json
+import os
+import shutil
 import sqlite3
 import logging
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, UTC
 from dataclasses import asdict
@@ -19,6 +23,29 @@ from enum import Enum
 from .assessment import Decision, Priority, DecisionCategory, CustomerContext
 
 logger = logging.getLogger(__name__)
+
+# Older versions kept the database inside the installed package (and so inside git / site-packages).
+LEGACY_DB_PATH = Path(__file__).parent / "decisions.db"
+DB_ENV_VAR = "NOOR_DECISIONS_DB"
+
+
+class DecisionStoreError(RuntimeError):
+    """Saving decisions failed; nothing from that save was stored."""
+
+
+def default_db_path() -> Path:
+    """NOOR_DECISIONS_DB if set, else ~/.noorlytics/decisions.db (per user, outside any repository)."""
+    override = os.environ.get(DB_ENV_VAR)
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".noorlytics" / "decisions.db"
+
+
+def normalize_manifest_path(manifest_path: str) -> str:
+    """Absolute form of a manifest path, so 'requirements.txt' from two projects never collides."""
+    if not manifest_path:
+        return manifest_path
+    return str(Path(manifest_path).expanduser().resolve())
 
 
 class DecisionStatus(str, Enum):
@@ -115,16 +142,21 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
         """Initialize decision store.
 
         Args:
-            db_path: Path to SQLite database. Defaults to ./noorlytics/decisions.db
+            db_path: Path to SQLite database. Defaults to $NOOR_DECISIONS_DB or ~/.noorlytics/decisions.db
         """
         if db_path is None:
-            # Use project directory instead of home directory
-            self.db_path = Path(__file__).parent / "decisions.db"
+            self.db_path = default_db_path()
+            uses_user_default = DB_ENV_VAR not in os.environ
         else:
             self.db_path = Path(db_path)
+            uses_user_default = False
 
         # Ensure directory exists
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # One-time, non-destructive copy of history kept by older versions inside the package.
+        if uses_user_default and not self.db_path.exists() and Path(LEGACY_DB_PATH).exists():
+            shutil.copy2(LEGACY_DB_PATH, self.db_path)
 
         # Initialize database
         self._init_db()
@@ -157,8 +189,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
         manifest_path: str,
         assessment_version: int = 1,
         llm_model: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Store a decision immutably.
+
+        Returns True if stored, False if this decision/version already exists (nothing is overwritten).
 
         Args:
             decision: Decision to store
@@ -181,7 +215,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
                     """,
                     (
                         decision.id,
-                        manifest_path,
+                        normalize_manifest_path(manifest_path),
                         customer_context.customer_name,
                         decision.priority.value,
                         decision.category.value,
@@ -204,11 +238,91 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
                 )
                 conn.commit()
                 logger.info(f"Stored decision {decision.id} for {customer_context.customer_name}")
+            return True
         except sqlite3.IntegrityError as e:
             logger.warning(f"Decision {decision.id} already exists: {e}")
+            return False
         except sqlite3.Error as e:
             logger.error(f"Error storing decision: {e}")
             raise
+
+    @staticmethod
+    def _manifest_keys(manifest_path: str) -> List[str]:
+        """Spellings a manifest may have been stored under: absolute, and as typed (older versions)."""
+        keys = [normalize_manifest_path(manifest_path), manifest_path]
+        return list(dict.fromkeys(k for k in keys if k))
+
+    def store_assessment(
+        self,
+        decisions: List[Decision],
+        customer_context: CustomerContext,
+        manifest_path: str,
+        llm_model: Optional[str] = None,
+    ) -> int:
+        """Save one assessment run as the next version for this manifest, all or nothing.
+
+        Writes the decisions, a snapshot of the customer context and an audit-log entry per decision.
+        Returns the new version number (0 and stores nothing if there are no decisions).
+        Raises DecisionStoreError if anything fails; in that case nothing was stored.
+        """
+        if not decisions:
+            return 0
+        keys = self._manifest_keys(manifest_path)
+        stored_path = normalize_manifest_path(manifest_path)
+        now = datetime.now(UTC).isoformat()
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = None
+        try:
+            with self.get_connection() as conn:
+                try:
+                    latest = conn.execute(
+                        f"SELECT MAX(assessment_version) FROM decisions WHERE manifest_path IN ({','.join('?' * len(keys))})",
+                        keys,
+                    ).fetchone()[0] or 0
+                    version = latest + 1
+                    conn.execute(
+                        "INSERT OR IGNORE INTO customer_contexts "
+                        "(context_id, customer_name, industry, deployment, risk_preferences, constraints, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (str(uuid.uuid4()), customer_context.customer_name, customer_context.industry,
+                         customer_context.deployment, json.dumps(asdict(customer_context.risk_preferences)),
+                         json.dumps(customer_context.constraints.to_dict()), now),
+                    )
+                    for decision in decisions:
+                        conn.execute(
+                            """
+                            INSERT INTO decisions (
+                                decision_id, manifest_path, customer_name, priority, category,
+                                title, rationale, tradeoff_summary, evidence_ids, affected_packages,
+                                recommended_action, owner_hint, target_timeframe, effort_estimate,
+                                business_impact, created_at, created_by, assessment_version,
+                                rationale_source, metadata
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (decision.id, stored_path, customer_context.customer_name, decision.priority.value,
+                             decision.category.value, decision.title, decision.rationale,
+                             json.dumps(decision.tradeoff_summary.to_dict()), json.dumps(decision.evidence_ids),
+                             json.dumps(decision.affected_packages), decision.recommended_action, decision.owner_hint,
+                             decision.target_timeframe, decision.effort_estimate, decision.business_impact, now,
+                             llm_model, version, getattr(decision, "rationale_source", "static"),
+                             json.dumps(getattr(decision, "metadata", {}))),
+                        )
+                        conn.execute(
+                            "INSERT INTO audit_log (log_id, action, decision_id, timestamp, user_id, details) VALUES (?, ?, ?, ?, ?, ?)",
+                            (str(uuid.uuid4()), "decision_created", decision.id, now, user,
+                             json.dumps({"manifest_path": stored_path, "assessment_version": version,
+                                         "customer_name": customer_context.customer_name,
+                                         "priority": decision.priority.value})),
+                        )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return version
+        except sqlite3.Error as e:
+            raise DecisionStoreError(f"Could not save decisions: {e}") from e
 
     def get_decision(self, decision_id: str) -> Optional[Decision]:
         """Get a decision by ID.
@@ -272,8 +386,9 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
             query += " AND category = ?"
             params.append(category.value)
         if manifest_path:
-            query += " AND manifest_path = ?"
-            params.append(manifest_path)
+            keys = self._manifest_keys(manifest_path)
+            query += f" AND manifest_path IN ({','.join('?' * len(keys))})"
+            params.extend(keys)
         if days:
             query += " AND created_at >= datetime('now', '-' || ? || ' days')"
             params.append(days)
@@ -303,15 +418,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
         """
         try:
             with self.get_connection() as conn:
+                keys = self._manifest_keys(manifest_path)
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT assessment_version, MAX(created_at) as timestamp, COUNT(*) as count
                     FROM decisions
-                    WHERE manifest_path = ?
+                    WHERE manifest_path IN ({','.join('?' * len(keys))})
                     GROUP BY assessment_version
                     ORDER BY assessment_version DESC
                     """,
-                    (manifest_path,),
+                    keys,
                 ).fetchall()
 
             return [(row["assessment_version"], row["timestamp"], row["count"]) for row in rows]
@@ -340,24 +456,21 @@ CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision_id);
             True if successful, False otherwise
         """
         try:
-            import uuid
-
             status_id = str(uuid.uuid4())
+            now = datetime.now(UTC).isoformat()
+            stored_path = normalize_manifest_path(manifest_path)
             with self.get_connection() as conn:
                 conn.execute(
                     """
                     INSERT INTO decision_status (status_id, decision_id, manifest_path, status, updated_at, assigned_to, notes)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        status_id,
-                        decision_id,
-                        manifest_path,
-                        status.value,
-                        datetime.now(UTC).isoformat(),
-                        assigned_to,
-                        notes,
-                    ),
+                    (status_id, decision_id, stored_path, status.value, now, assigned_to, notes),
+                )
+                conn.execute(
+                    "INSERT INTO audit_log (log_id, action, decision_id, timestamp, user_id, details) VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(uuid.uuid4()), "status_changed", decision_id, now, assigned_to,
+                     json.dumps({"manifest_path": stored_path, "status": status.value, "notes": notes})),
                 )
                 conn.commit()
             logger.info(f"Updated decision {decision_id} status to {status.value}")

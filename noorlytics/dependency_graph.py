@@ -271,3 +271,78 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
         "nodes": [root] + ordered,
         "edges": edges,
     }
+
+
+# ---------------------------------------------------------------------------
+# Business decisions (from `noor assess`) attached to the graph
+# ---------------------------------------------------------------------------
+
+_PRIORITIES = ("P1", "P2", "P3", "P4")
+_DECISION_FIELDS = (
+    "title", "category", "rationale", "recommended_action", "owner_hint",
+    "target_timeframe", "effort_estimate", "business_impact",
+)
+
+
+def _decision_dict(decision: Any) -> Dict[str, Any]:
+    raw = decision.to_dict() if hasattr(decision, "to_dict") else dict(decision)
+    out: Dict[str, Any] = {
+        "id": raw.get("decision_id") or raw.get("id"),
+        "priority": str(getattr(raw.get("priority"), "value", raw.get("priority")) or "P4"),
+    }
+    for key in _DECISION_FIELDS:
+        value = raw.get(key)
+        out[key] = str(getattr(value, "value", value)) if value is not None else ""
+    out["tradeoff_summary"] = dict(raw.get("tradeoff_summary") or {})
+    out["affected_packages"] = [str(p) for p in raw.get("affected_packages") or []]
+    return out
+
+
+def _match_package(entry: str, by_name: Dict[str, List[str]]) -> List[str]:
+    """Node ids a decision's package string refers to: 'name', 'name@version' or '@scope/name@version'."""
+    name, version = (entry.rsplit("@", 1) if "@" in entry[1:] else (entry, None))
+    candidates = by_name.get(_normalize_package_name(name), [])
+    if version:
+        exact = _package_key(name, version)
+        if exact in candidates:
+            return [exact]
+    return candidates
+
+
+def attach_decisions(
+    graph: Dict[str, Any],
+    decisions: List[Any],
+    context: Optional[Dict[str, Any]] = None,
+    *,
+    version: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Add business decisions to the graph (in place) so the viewer can show what to do and where.
+
+    ``decisions`` are ``Decision`` objects or their dicts. Each decision lists the graph nodes it affects
+    (matched by normalised package name; ``name@version`` narrows to that version when it exists).
+    A graph without this call has no ``decisions`` key at all, which the viewer reads as "not assessed",
+    as opposed to an empty list, which means "assessed, nothing to decide".
+    """
+    package_nodes = [n for n in graph["nodes"] if n["id"] != ROOT_ID]
+    by_name: Dict[str, List[str]] = {}
+    for node in package_nodes:
+        by_name.setdefault(_normalize_package_name(node["name"]), []).append(node["id"])
+        node["decision_ids"] = []
+
+    flattened = [_decision_dict(d) for d in decisions]
+    flattened.sort(key=lambda d: (_PRIORITIES.index(d["priority"]) if d["priority"] in _PRIORITIES else len(_PRIORITIES), d["title"].lower(), str(d["id"])))
+    order = {n["id"]: i for i, n in enumerate(package_nodes)}
+    nodes_by_id = {n["id"]: n for n in package_nodes}
+    for decision in flattened:
+        matched = {i for entry in decision["affected_packages"] for i in _match_package(entry, by_name)}
+        decision["affected_nodes"] = sorted(matched, key=order.__getitem__)
+        for node_id in decision["affected_nodes"]:
+            nodes_by_id[node_id]["decision_ids"].append(decision["id"])
+
+    graph["decisions"] = flattened
+    graph["summary"]["decisions"] = {"total": len(flattened), **{p: sum(1 for d in flattened if d["priority"] == p) for p in _PRIORITIES}}
+    if context is not None:
+        graph["decision_context"] = {**context, **({"assessment_version": version} if version is not None else {})}
+    else:
+        graph.pop("decision_context", None)
+    return graph

@@ -318,6 +318,18 @@ noor deps-graph requirements.txt -o map.html --json   # custom path + graph data
 
 Try it on the ready-made example in `examples/recursive_deps/` (open `npm-map.html` to see a result).
 
+**Decisions in the map.** By default the map also shows what to do about the findings: a
+"What to do first" list (P1 = urgent … P4 = nice to have, with who should do it, how long it
+should take and the effort), a short decision section in each affected package's panel, and a
+P1–P4 tag on the packages concerned. The priorities come from the same engine as `noor assess`,
+weighted by a customer profile (`--context my_company.json`, default: the built-in template).
+
+```bash
+noor deps-graph package.json --context my_company.json   # weight the decisions for your company
+noor deps-graph package.json --save-history              # also keep this run as a new version
+noor deps-graph package.json --no-decisions              # the map only
+```
+
 The recursive part needs a lockfile next to the manifest (`package-lock.json`,
 `uv.lock`, `poetry.lock` or `Pipfile.lock`); without one only the packages the
 manifest lists are drawn, and the report says so. `analyze-deps` now also stores
@@ -348,6 +360,21 @@ What it will not do is guess:
   can have several (one per downloadable file); all are listed.
 - An offline run records `noorlytics:vulnerability-check: offline`, so an empty vulnerability list is
   never mistaken for "clean".
+
+### Where decisions are stored
+
+`noor assess --save-history` and `noor deps-graph --save-history` save the decisions in a SQLite
+database, one new **version** per run and manifest, so `noor history show <manifest>`,
+`noor history diff <manifest>` and `noor assess <manifest> --compare-versions` can show what changed.
+Each save also records an audit-log entry per decision and a snapshot of the customer profile, and
+it is all-or-nothing: if saving fails you are told and nothing is stored.
+
+- **Location:** `~/.noorlytics/decisions.db` (one per user), or the file named by the `NOOR_DECISIONS_DB`
+  environment variable. Older versions kept it inside the installed package; if that file exists it is
+  copied once to the new location and the original is left alone.
+- **Manifests** are stored by absolute path, so two projects that both have a `requirements.txt` are
+  kept apart. Rows saved by older versions under a relative path are still found.
+- Without `--save-history` nothing is written to the database.
 
 ### audit-security
 
@@ -524,7 +551,7 @@ noor --mode=openai analyze file.py
 | Full documentation | See original README.md                   |
 | Examples           | `examples/` folder                       |
 | Configuration      | `.env` file (created by setup script)    |
-| Database           | `noorlytics/decisions.db` (auto-created) |
+| Database           | `~/.noorlytics/decisions.db` (auto-created; see below) |
 
 ---
 

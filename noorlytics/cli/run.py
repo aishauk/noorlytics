@@ -25,7 +25,7 @@ from noorlytics.analyze_dependencies import (
     transform_analysis_to_findings,
 )
 from noorlytics.findings import FindingsCollection, FindingType
-from noorlytics.dependency_graph import build_dependency_graph
+from noorlytics.dependency_graph import attach_decisions, build_dependency_graph
 from noorlytics.graph_report import write_graph_html
 from noorlytics.sbom import build_sbom
 from noorlytics.assessment import (
@@ -947,6 +947,39 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
 
 
 
+def _attach_decisions_to_graph(graph, result, manifest: Path, context: Optional[Path], save_history: bool) -> List[str]:
+    """Assess the findings, attach the decisions to the graph, optionally save them. Returns lines to print."""
+    context_path = context or DEFAULT_TEMPLATE_PATH
+    try:
+        customer = CustomerContext.from_json_file(str(context_path))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise click.ClickException(f"Could not read the customer context {context_path}: {exc}")
+    assessment = AssessmentEngine(customer).assess(transform_analysis_to_findings(result), str(manifest.resolve()))
+
+    lines: List[str] = []
+    version: Optional[int] = None
+    if save_history:
+        from noorlytics.decision_store import DecisionStore, DecisionStoreError
+        try:
+            store = DecisionStore()
+            version = store.store_assessment(assessment.decisions, customer, str(manifest)) or None
+            lines.append(
+                click.style(f"   💾 Decisions saved to history as version {version} ({store.db_path})", fg="green") if version
+                else "   No decisions to save."
+            )
+        except (DecisionStoreError, OSError) as exc:
+            lines.append(click.style(f"   ⚠️  Decisions were NOT saved to history: {exc}", fg="yellow"))
+    attach_decisions(
+        graph, assessment.decisions,
+        {"customer_name": customer.customer_name, "industry": customer.industry, "deployment": customer.deployment},
+        version=version,
+    )
+    counts = graph["summary"]["decisions"]
+    detail = ", ".join(f"{counts[p]} {p}" for p in ("P1", "P2", "P3", "P4") if counts[p])
+    lines.insert(0, f"   {counts['total']} decision{'s' if counts['total'] != 1 else ''} to make" + (f" ({detail})." if detail else "."))
+    return lines
+
+
 def _load_dependency_graph(manifest: Path, allow_network: bool):
     """Analyse a manifest and build its dependency graph, turning bad input into a clean CLI error."""
     try:
@@ -1019,8 +1052,14 @@ def sbom_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optio
               help="Where to write the HTML report (default: reports/<manifest>.graph.html).")
 @click.option("--json", "write_json", is_flag=True, help="Also write the graph data as JSON next to the HTML file.")
 @click.option("--open/--no-open", "open_browser", default=False, help="Open the report in your browser when done.")
+@click.option("--decisions/--no-decisions", "with_decisions", default=True,
+              help="Show the business decisions (P1-P4: what to do first, who, how long) in the map. Default: on.")
+@click.option("--context", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="Customer context JSON that weights the decisions (default: built-in template).")
+@click.option("--save-history", is_flag=True, help="Also save the decisions as a new version in the decision history database.")
 @click.pass_obj
-def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optional[Path], write_json: bool, open_browser: bool):
+def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optional[Path], write_json: bool,
+                   open_browser: bool, with_decisions: bool, context: Optional[Path], save_history: bool):
     """Draw a dependency map that anyone can read.
 
     Creates ONE self-contained HTML file (no server, nothing leaves your machine)
@@ -1034,8 +1073,18 @@ def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output:
     - noor deps-graph pyproject.toml
     - noor deps-graph package.json --network --open
     - noor deps-graph requirements.txt -o map.html --json
+    - noor deps-graph package.json --context my_company.json --save-history
+
+    The map also shows what to do about the findings (P1 = urgent ... P4 = nice to have), who should
+    do it and how long it should take. Add --save-history to keep each run as a version you can
+    compare later (noor history show <manifest>).
     """
+    if save_history and not with_decisions:
+        raise click.UsageError("--save-history needs decisions; remove --no-decisions.")
     result, graph = _load_dependency_graph(manifest, allow_network)
+    decision_lines: List[str] = []
+    if with_decisions:
+        decision_lines = _attach_decisions_to_graph(graph, result, manifest, context, save_history)
     out = output or (state.reports_dir / f"{manifest.name}.graph.html")
     write_graph_html(graph, out, build_sbom(graph, result.get("dependency_hashes")))
 
@@ -1048,6 +1097,8 @@ def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output:
     check = graph["vulnerability_check"]
     line += f", {summary['vulnerable']} with known security problems." if check == "online" or summary["vulnerable"] else "."
     click.echo(line)
+    for line in decision_lines:
+        click.echo(line)
     for note in graph["notes"]:
         click.echo(click.style(f"   ⚠️  {note}", fg="yellow"))
     if check == "offline":
@@ -1826,7 +1877,7 @@ def assess_cmd(
     OUTPUTS:
     - Displays decisions grouped by priority (P1-P4)
     - Saves assessment JSON and Markdown
-    - (Optional) Stores in database: noorlytics/decisions.db
+    - (Optional) Stores in database: ~/.noorlytics/decisions.db (or $NOOR_DECISIONS_DB), one new version per run
     - (Optional) Generates metrics and comparison reports
     
     EXAMPLES:
@@ -1969,16 +2020,17 @@ def assess_cmd(
             click.echo(click.style("💾 Storing decisions to history...", fg="cyan", bold=True))
             try:
                 from noorlytics.decision_store import DecisionStore
-                
+
                 store = DecisionStore()
-                manifest_path = str(manifest_or_findings)
-                for decision in assessment.decisions:
-                    store.store_decision(decision, customer_context, manifest_path, assessment_version=1)
-                
-                click.echo(click.style(f"✅ Stored {len(assessment.decisions)} decisions", fg="green"))
+                version = store.store_assessment(assessment.decisions, customer_context, str(manifest_or_findings))
+                if version:
+                    click.echo(click.style(
+                        f"✅ Stored {len(assessment.decisions)} decisions as version {version} ({store.db_path})", fg="green"))
+                else:
+                    click.echo(click.style("ℹ️  No decisions to store", fg="yellow"))
             except Exception as e:
-                click.echo(click.style(f"⚠️  History storage failed: {e}", fg="yellow"))
-        
+                click.echo(click.style(f"⚠️  History storage failed, nothing was saved: {e}", fg="yellow"))
+
         # Optionally compare with previous version
         if compare_versions:
             click.echo("")
@@ -1990,15 +2042,16 @@ def assess_cmd(
                 store = DecisionStore()
                 history = DecisionHistory(store)
                 manifest_path = str(manifest_or_findings)
-                timeline = history.get_assessment_timeline(manifest_path)
-                if len(timeline) > 1:
-                    diff = history.get_assessment_diff(manifest_path, 1, 2)
-                    click.echo(click.style(f"Changes detected:", fg="blue"))
+                versions = [v for v, _, _ in store.get_assessment_versions(manifest_path)]  # newest first
+                if len(versions) > 1:
+                    newer, older = versions[0], versions[1]
+                    diff = history.get_assessment_diff(manifest_path, older, newer)
+                    click.echo(click.style(f"Changes detected (version {older} → {newer}):", fg="blue"))
                     click.echo(f"  Added: {len(diff.added)}")
                     click.echo(f"  Removed: {len(diff.removed)}")
                     click.echo(f"  Modified: {len(diff.modified)}")
                 else:
-                    click.echo(click.style("No previous assessment found", fg="yellow"))
+                    click.echo(click.style("No previous assessment found (save one with --save-history)", fg="yellow"))
             except Exception as e:
                 click.echo(click.style(f"⚠️  Version comparison failed: {e}", fg="yellow"))
         
