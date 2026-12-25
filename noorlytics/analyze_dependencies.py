@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import math
 import re
@@ -454,6 +456,56 @@ def render_notes_cli(notes_sections: Dict[str, List[str]], license_risk: List[Di
 
 # ---------------- Transitives lockfiles ----------------
 
+_HASH_ALGS = {"sha1": "SHA-1", "sha256": "SHA-256", "sha384": "SHA-384", "sha512": "SHA-512", "md5": "MD5"}
+_HEX_LENGTH = {"SHA-1": 40, "SHA-256": 64, "SHA-384": 96, "SHA-512": 128, "MD5": 32}
+
+
+def _clean_hashes(items: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    for item in items:
+        if item and len(item["content"]) == _HEX_LENGTH.get(item["alg"]) and item not in out:
+            out.append(item)
+    return out
+
+
+def _npm_integrity_hashes(value: Any) -> List[Dict[str, str]]:
+    """npm 'integrity' is SRI text ('sha512-<base64>', several may be space separated); SBOMs want hex."""
+    out: List[Dict[str, str]] = []
+    for token in str(value or "").split():
+        alg, _, b64 = token.partition("-")
+        if alg not in _HASH_ALGS:
+            continue
+        try:
+            out.append({"alg": _HASH_ALGS[alg], "content": base64.b64decode(b64, validate=True).hex()})
+        except (ValueError, binascii.Error):
+            continue
+    return _clean_hashes(out)
+
+
+def _prefixed_hashes(values: Any) -> List[Dict[str, str]]:
+    """Python lockfiles write 'sha256:<hex>'."""
+    out: List[Dict[str, str]] = []
+    for value in values if isinstance(values, list) else [values]:
+        alg, _, digest = str(value or "").partition(":")
+        if alg.lower() in _HASH_ALGS:
+            out.append({"alg": _HASH_ALGS[alg.lower()], "content": digest.strip().lower()})
+    return _clean_hashes(out)
+
+
+def _hash_map(records: List[Dict[str, Any]], resolved: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, str]]]:
+    """Checksums for the packages that were actually resolved, keyed by package id."""
+    wanted = {_package_key(r["name"], r.get("version")) for r in resolved}
+    out: Dict[str, List[Dict[str, str]]] = {}
+    for record in records:
+        if not record.get("name"):
+            continue
+        key = _package_key(record["name"], record.get("version"))
+        if key in wanted and record.get("hashes"):
+            merged = out.setdefault(key, [])
+            merged.extend(h for h in record["hashes"] if h not in merged)
+    return out
+
+
 PROJECT_NODE_ID = "__project__"  # synthetic graph root; edges from it mark the project's direct dependencies
 
 
@@ -592,7 +644,7 @@ def _resolve_lock_graph(
 def _collect_node_transitives(
     lock_path: Path,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]], Dict[str, List[Dict[str, str]]]]:
     try:
         data = json.loads(lock_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -619,6 +671,7 @@ def _collect_node_transitives(
                     for child in (metadata.get(group) or {})
                 ],
                 "location": package_path,
+                "hashes": _npm_integrity_hashes(metadata.get("integrity")),
             })
 
         # Prefer the nearest nested installation for a dependency edge.
@@ -650,7 +703,8 @@ def _collect_node_transitives(
             local = {n: m for n, m in dependencies.items() if isinstance(m, dict)}
             local_records: Dict[str, Dict[str, Any]] = {}
             for name, metadata in local.items():
-                record = {"name": name, "version": metadata.get("version"), "dependencies": []}
+                record = {"name": name, "version": metadata.get("version"), "dependencies": [],
+                          "hashes": _npm_integrity_hashes(metadata.get("integrity"))}
                 records.append(record)
                 local_records[name] = record
             scopes = outer_scopes + [local]
@@ -675,7 +729,7 @@ def _collect_node_transitives(
     }]
 
     resolved, edges = _resolve_lock_graph(records, direct_dependencies)
-    return resolved, src, edges
+    return resolved, src, edges, _hash_map(records, resolved)
 
 
 def _load_toml(path: Path) -> Dict[str, Any]:
@@ -694,7 +748,7 @@ def _collect_python_lock_transitives(
     lock_path: Path,
     lock_type: str,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]], Dict[str, List[Dict[str, str]]]]:
     records: List[Dict[str, Any]] = []
     if lock_type == "pipenv":
         data = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -705,6 +759,7 @@ def _collect_python_lock_transitives(
                 records.append({
                     "name": name,
                     "version": str(metadata.get("version", "")).lstrip("=") or None,
+                    "hashes": _prefixed_hashes(metadata.get("hashes")),
                     "dependencies": [
                         {"name": child, "constraint": constraint}
                         for child, constraint in (metadata.get("dependencies") or {}).items()
@@ -734,11 +789,13 @@ def _collect_python_lock_transitives(
                     for dep in dependencies
                     if isinstance(dep, dict) and dep.get("name")
                 ]
+            artifacts = [package.get("sdist")] + list(package.get("wheels") or []) + list(package.get("files") or [])
             records.append({
                 "name": package.get("name"),
                 "version": package.get("version"),
                 "dependencies": children,
                 "root": bool(package.get("source", {}).get("virtual")),
+                "hashes": _prefixed_hashes([a.get("hash") for a in artifacts if isinstance(a, dict)]),
             })
         source_type = "python-uv-lock" if lock_type == "uv" else "python-poetry-lock"
 
@@ -756,7 +813,7 @@ def _collect_python_lock_transitives(
             for r in records if _package_key(r["name"], r.get("version")) not in seen
         ]
         src[0]["edges_known"] = False
-    return resolved, src, edges
+    return resolved, src, edges, _hash_map(records, resolved)
 
 
 def _expand_from_lockfiles(
@@ -765,7 +822,7 @@ def _expand_from_lockfiles(
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]]]:
     """Resolved transitive packages and lockfile sources (no edges)."""
-    resolved, sources, _edges = _expand_from_lockfiles_with_edges(project_root, eco, direct_dependencies)
+    resolved, sources, _edges, _hashes = _expand_from_lockfiles_with_edges(project_root, eco, direct_dependencies)
     return resolved, sources
 
 
@@ -773,7 +830,7 @@ def _expand_from_lockfiles_with_edges(
     project_root: Path,
     eco: str,
     direct_dependencies: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Dict[str, str]], List[Dict[str, str]], Dict[str, List[Dict[str, str]]]]:
     """Like ``_expand_from_lockfiles`` but also returns parent -> child edges."""
     if eco == "node":
         p = project_root / "package-lock.json"
@@ -784,7 +841,7 @@ def _expand_from_lockfiles_with_edges(
             except (AttributeError, TypeError, KeyError) as exc:
                 raise ValueError(f"Could not read dependency lockfile {p}: unexpected structure ({exc})") from exc
 
-        return [], [], []
+        return [], [], [], {}
 
     if eco == "python":
         for lock, lock_type in (
@@ -800,9 +857,9 @@ def _expand_from_lockfiles_with_edges(
                 except (OSError, ValueError, AttributeError, TypeError, KeyError, json.JSONDecodeError) as exc:
                     raise ValueError(f"Could not read dependency lockfile {p}: {exc}") from exc
 
-        return [], [], []
+        return [], [], [], {}
 
-    return [], [], []
+    return [], [], [], {}
 
 
 # ---------------- Offline license detection ----------------
@@ -1321,7 +1378,7 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         deps = [{"name": n, "version": v} for (n, v) in pairs]
 
     dependency_roots = [{"name": d["name"], "version": d.get("version")} for d in deps]
-    transitive, dependency_sources, dependency_edges = _expand_from_lockfiles_with_edges(path.parent, eco, deps)
+    transitive, dependency_sources, dependency_edges, dependency_hashes = _expand_from_lockfiles_with_edges(path.parent, eco, deps)
 
     if transitive:
         resolved_names = {_normalize_package_name(d["name"]) for d in transitive}
@@ -1501,6 +1558,7 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         "dependencies": deps,
         "dependency_sources": dependency_sources,
         "dependency_edges": dependency_edges,
+        "dependency_hashes": dependency_hashes,
         "dependency_roots": dependency_roots,
         "has_lockfile": bool(dependency_sources),
         "edges_known": all(src.get("edges_known", True) for src in dependency_sources),

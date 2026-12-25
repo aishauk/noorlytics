@@ -68,6 +68,7 @@ export OPENAI_API_KEY="your-key"
 | ------------------ | ------------------------------------------------------------- | --------------------------------------------------- |
 | **analyze-deps**   | Check dependencies for vulnerabilities + auto-upgrade         | `noor analyze-deps requirements.txt --auto-upgrade` |
 | **deps-graph**     | Interactive dependency map anyone can read (one HTML file)    | `noor deps-graph pyproject.toml --open`             |
+| **sbom**           | Software Bill of Materials (CycloneDX 1.5 JSON)               | `noor sbom package.json --network`                  |
 | **gdpr**           | Scan for GDPR/privacy violations + auto-remediate issues      | `noor gdpr src/ --auto-remediate`                   |
 | **audit-security** | Audit code for security issues + auto-fix                     | `noor audit-security file.py --auto-fix`            |
 | **scan-standards** | Check compliance with HIPAA, PCI-DSS, SOC2, ISO27001, FedRAMP | `noor scan-standards src/ --standard hipaa`         |
@@ -322,6 +323,32 @@ The recursive part needs a lockfile next to the manifest (`package-lock.json`,
 manifest lists are drawn, and the report says so. `analyze-deps` now also stores
 the same graph under `dependency_graph` in `reports/<manifest>.deps.json`.
 
+### sbom
+
+Writes a Software Bill of Materials in the CycloneDX 1.5 JSON format, the one most
+security tools and customer questionnaires accept. The `deps-graph` report also has a
+**Download SBOM** button that gives you the same file.
+
+```bash
+noor sbom package.json                  # writes reports/package.json.cdx.json
+noor sbom pyproject.toml --network -o sbom.cdx.json   # include known vulnerabilities
+```
+
+It contains every package (including the ones your dependencies bring in) with its
+version, package URL (`pkg:npm/express@4.18.2`), licence, lockfile checksums, who depends
+on whom, and, with `--network`, known high/critical vulnerabilities from OSV.
+
+What it will not do is guess:
+- A licence that could not be determined is left out, not filled in.
+- A version that is only a range (`^4.17.0`, no lockfile) is not published as a version; the range
+  is kept in a `noorlytics:declared-version` property.
+- Without a lockfile (or with a Pipfile.lock / `packages.config`, which do not record who needs whom)
+  only the project's direct list is given and the SBOM marks the relationships as `unknown`.
+- Checksums come from `package-lock.json`, `uv.lock`, `poetry.lock` and `Pipfile.lock`. Python packages
+  can have several (one per downloadable file); all are listed.
+- An offline run records `noorlytics:vulnerability-check: offline`, so an empty vulnerability list is
+  never mistaken for "clean".
+
 ### audit-security
 
 ```bash
@@ -433,6 +460,7 @@ All results are saved to `reports/` directory:
 | `{filename}.v1.md`                    | Unit tests generated                      |
 | `{filename}.deps.json`                | Dependency analysis (JSON)                |
 | `{manifest}.graph.html`               | Interactive dependency map (`deps-graph`) |
+| `{manifest}.cdx.json`                 | CycloneDX SBOM (`sbom`)                   |
 | `gdpr_findings.json`                  | GDPR violations                           |
 | `audit_security_findings.json`        | Security audit results                    |
 | `audit_security_autofix_results.json` | Auto-fixed security issues (Phase C)      |

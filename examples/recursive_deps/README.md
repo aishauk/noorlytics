@@ -14,7 +14,9 @@ noor deps-graph examples/recursive_deps/npm/package.json --network --open  # als
 noor deps-graph examples/recursive_deps/python/pyproject.toml --network --open
 ```
 
-`npm-map.html` and `python-map.html` are ready-made results (open them in a browser).
+`npm-map.html` and `python-map.html` are ready-made results (open them in a browser; the
+**Download SBOM** button saves the CycloneDX file). `npm-sbom.cdx.json` is the same SBOM as
+`noor sbom examples/recursive_deps/npm/package.json --network` produces.
 They were generated with `--network` on 2026-12-23: the old package versions were chosen on
 purpose because they have published security advisories, so the map shows risk colours.
 Advisory databases change, so a fresh run can show different findings.

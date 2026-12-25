@@ -92,6 +92,7 @@ svg.hovering .node.hl { opacity: 1; }
   <button type="button" id="btn-collapse">Collapse all</button>
   <button type="button" id="zoomout" aria-label="Zoom out">−</button>
   <button type="button" id="zoomin" aria-label="Zoom in">+</button>
+  <button type="button" id="btn-sbom" hidden title="Software Bill of Materials (CycloneDX 1.5, JSON): every package, version, licence and checksum, for audits and security tools.">Download SBOM</button>
 </div>
 <div class="legend" id="legend" hidden>
   <span style="--c: var(--r-critical)">Critical risk</span>
@@ -114,6 +115,7 @@ svg.hovering .node.hl { opacity: 1; }
 (function () {
   'use strict';
   var EMBEDDED = /*__NOOR_GRAPH_JSON__*/null;
+  var SBOM = /*__NOOR_SBOM_JSON__*/null;
   var SVGNS = 'http://www.w3.org/2000/svg';
   var ROOT = '__project__';
   var RANK = { none: 0, low: 1, medium: 2, high: 3, critical: 4 };
@@ -448,7 +450,22 @@ svg.hovering .node.hl { opacity: 1; }
     if (G.vulnerability_check === 'failed') notes.appendChild(h('p', { text: 'The security look-up failed (no internet connection, or the service could not be reached), so known security problems were not checked. Try again with --network.' }));
   }
 
+  function sbomText() { return JSON.stringify(SBOM, null, 2) + '\n'; }
+
+  function downloadSbom() {
+    var base = String((SBOM.metadata && SBOM.metadata.component && SBOM.metadata.component.name) || '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|-+$/g, '');
+    var name = (base || 'project') + '.cdx.json';
+    var blob = new Blob([sbomText()], { type: 'application/vnd.cyclonedx+json' });
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.dataset.sbomDownloaded = name;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
   function bind() {
+    if (SBOM) { $('btn-sbom').hidden = false; $('btn-sbom').addEventListener('click', downloadSbom); }
     $('opt-search').addEventListener('input', function (e) { state.query = e.target.value.trim(); render(); });
     $('opt-problems').addEventListener('change', function (e) { state.problems = e.target.checked; render(); });
     $('btn-expand').addEventListener('click', function () { state.collapsed.clear(); render(); });
@@ -470,6 +487,12 @@ svg.hovering .node.hl { opacity: 1; }
       else if (key === 'expand') state.collapsed.clear();
       else if (key === 'q') { state.query = val; $('opt-search').value = val; }
       else if (key === 'select') pick = val;
+      else if (key === 'sbomdownload' && SBOM) downloadSbom(); // test hook: same code path as the button
+      else if (key === 'sbomcheck' && SBOM) { // test hook: build the download text without clicking
+        var text = sbomText();
+        document.body.dataset.sbomBytes = String(text.length);
+        document.body.dataset.sbomComponents = String(JSON.parse(text).components.length);
+      }
     });
     return pick;
   }

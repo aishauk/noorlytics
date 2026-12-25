@@ -27,6 +27,7 @@ from noorlytics.analyze_dependencies import (
 from noorlytics.findings import FindingsCollection, FindingType
 from noorlytics.dependency_graph import build_dependency_graph
 from noorlytics.graph_report import write_graph_html
+from noorlytics.sbom import build_sbom
 from noorlytics.assessment import (
     AssessmentEngine,
     CustomerContext,
@@ -946,6 +947,59 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
 
 
 
+def _load_dependency_graph(manifest: Path, allow_network: bool):
+    """Analyse a manifest and build its dependency graph, turning bad input into a clean CLI error."""
+    try:
+        result = analyze_dependencies_file(manifest, allow_network=allow_network)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise click.ClickException(f"Could not read dependencies or lockfile for {manifest.name}: {exc}")
+    return result, build_dependency_graph(result)
+
+
+@cli.command("sbom")
+@click.argument("manifest", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--offline", "allow_network", flag_value=False, default=False,
+              help="Use only local metadata and lockfiles (default). Security look-ups are skipped.")
+@click.option("--network", "allow_network", flag_value=True,
+              help="Allow live registry and OSV lookups so known vulnerabilities are included.")
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Where to write the SBOM (default: reports/<manifest>.cdx.json).")
+@click.pass_obj
+def sbom_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optional[Path]):
+    """Write a Software Bill of Materials (CycloneDX 1.5, JSON).
+
+    Lists every package the project uses (including the ones its dependencies bring in)
+    with version, package URL, licence, lockfile checksums and who depends on whom.
+    Known vulnerabilities are included with --network.
+
+    Dependency relationships and checksums come from the lockfile next to the manifest
+    (package-lock.json, uv.lock, poetry.lock or Pipfile.lock). Without one, only the packages
+    the manifest lists are included and the SBOM says the relationships are unknown.
+
+    EXAMPLES:
+    - noor sbom pyproject.toml
+    - noor sbom package.json --network -o sbom.cdx.json
+    """
+    result, graph = _load_dependency_graph(manifest, allow_network)
+    bom = build_sbom(graph, result.get("dependency_hashes"))
+    out = output or (state.reports_dir / f"{manifest.name}.cdx.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(bom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    n = len(bom["components"])
+    with_hash = sum(1 for c in bom["components"] if c.get("hashes"))
+    click.echo(click.style(f"📦  SBOM saved → {out}", fg="green", bold=True))
+    click.echo(f"   {n} component{'s' if n != 1 else ''} ({with_hash} with checksums), "
+               f"{len(bom.get('vulnerabilities', []))} known vulnerabilit{'y' if len(bom.get('vulnerabilities', [])) == 1 else 'ies'}.")
+    for note in graph["notes"]:
+        click.echo(click.style(f"   ⚠️  {note}", fg="yellow"))
+    check = graph["vulnerability_check"]
+    if check == "offline":
+        click.echo(click.style("   ℹ️  Offline run: vulnerabilities were not looked up. Add --network to include them.", fg="cyan"))
+    elif check == "failed":
+        click.echo(click.style("   ⚠️  The vulnerability look-up failed, so none are listed. Try again later.", fg="yellow"))
+
+
 @cli.command("deps-graph")
 @click.argument("manifest", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option(
@@ -981,14 +1035,9 @@ def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output:
     - noor deps-graph package.json --network --open
     - noor deps-graph requirements.txt -o map.html --json
     """
-    try:
-        result = analyze_dependencies_file(manifest, allow_network=allow_network)
-    except (ValueError, RuntimeError, OSError) as exc:
-        raise click.ClickException(f"Could not read dependencies or lockfile for {manifest.name}: {exc}")
-
-    graph = build_dependency_graph(result)
+    result, graph = _load_dependency_graph(manifest, allow_network)
     out = output or (state.reports_dir / f"{manifest.name}.graph.html")
-    write_graph_html(graph, out)
+    write_graph_html(graph, out, build_sbom(graph, result.get("dependency_hashes")))
 
     summary = graph["summary"]
     click.echo(click.style(f"🗺️  Dependency map saved → {out}", fg="green", bold=True))
