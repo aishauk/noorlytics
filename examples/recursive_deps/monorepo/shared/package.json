@@ -1,0 +1,6 @@
+{
+  "name": "@acme/shared",
+  "version": "1.0.0",
+  "description": "Helpers used by the web app. Lives in this repo, not on npm.",
+  "dependencies": { "axios": "0.21.1", "lodash": "4.17.20" }
+}

@@ -1,0 +1,8 @@
+[project]
+name = "orders-api"
+version = "1.0.0"
+requires-python = ">=3.10"
+dependencies = ["pricing-lib", "click==8.1.7"]
+
+[tool.uv.sources]
+pricing-lib = { path = "../libpy" }

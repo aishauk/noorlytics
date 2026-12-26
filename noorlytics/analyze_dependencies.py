@@ -50,6 +50,11 @@ def detect_ecosystem(filename: str, content: str) -> str:
 
 # ---------------- Parsers ----------------
 
+def _requirement_is_not_a_plain_package(line: str) -> bool:
+    """pip options (-r, -c, --index-url ...), paths (./lib, ../lib), editable installs and URLs are not packages."""
+    return line.startswith(("-", ".", "/")) or line.lower().startswith(("file:", "git+", "http://", "https://"))
+
+
 def parse_requirements_txt(text: str) -> List[Tuple[str, Optional[str]]]:
     out = []
 
@@ -57,6 +62,8 @@ def parse_requirements_txt(text: str) -> List[Tuple[str, Optional[str]]]:
         line = line.strip()
 
         if not line or line.startswith("#"):
+            continue
+        if _requirement_is_not_a_plain_package(line):
             continue
 
         m = re.match(
@@ -174,6 +181,143 @@ def parse_packages_config(text: str) -> List[Tuple[str, Optional[str]]]:
         packages.append((match.group(1), match.group(2)))
 
     return packages
+
+
+# ---------------- Local projects (file:, path =, workspaces) ----------------
+
+_NODE_DEP_GROUPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _toml_data(text: str) -> Dict[str, Any]:
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover - python < 3.11
+        try:
+            import tomli as tomllib
+        except ImportError:
+            return {}
+    try:
+        data = tomllib.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _python_project_name(data: Dict[str, Any]) -> Optional[str]:
+    name = (data.get("project") or {}).get("name") if isinstance(data.get("project"), dict) else None
+    if not name:
+        poetry = ((data.get("tool") or {}).get("poetry") or {}) if isinstance(data.get("tool"), dict) else {}
+        name = poetry.get("name") if isinstance(poetry, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _workspace_members(package_json: Path) -> Dict[str, str]:
+    """npm workspaces: names (and folders) of the sibling projects this file may depend on by plain version.
+
+    Looks for the nearest ``package.json`` above (or at) this file's folder that lists ``workspaces`` globs and
+    covers this folder. Only members that really exist on disk count.
+    """
+    here = package_json.parent.resolve()
+    for folder in [here, *list(here.parents)[:8]]:
+        data = _read_json(folder / "package.json")
+        raw = data.get("workspaces")
+        patterns = raw.get("packages") if isinstance(raw, dict) else raw
+        if not isinstance(patterns, list):
+            continue
+        members: Dict[str, str] = {}
+        for pattern in patterns:
+            if not isinstance(pattern, str) or pattern.startswith("!") or Path(pattern).is_absolute():
+                continue
+            try:
+                matches = list(folder.glob(pattern.rstrip("/")))
+            except (NotImplementedError, ValueError, OSError):
+                continue
+            for match in matches:
+                match = match.resolve()
+                if match.is_dir() and match.is_relative_to(folder) and "node_modules" not in match.parts \
+                        and (match / "package.json").is_file():
+                    name = _read_json(match / "package.json").get("name")
+                    if isinstance(name, str) and name:
+                        members[name] = str(match)
+        if here == folder or str(here) in members.values():
+            own = data.get("name") if here == folder else _read_json(package_json).get("name")
+            return {n: p for n, p in members.items() if n != own and p != str(here)}
+    return {}
+
+
+def _inspect_local(path: Path, eco: str, text: str) -> Tuple[Optional[str], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    """-> (this project's own name, {normalised dependency name: {"name", "path"}}, extra dependencies from paths).
+
+    A dependency is *local* when it is another project in the same repo: ``file:``/``link:``/``workspace:`` specs,
+    npm workspace members, uv/poetry ``path`` sources and ``-e ../lib`` lines. A name match alone never counts.
+    """
+    base = path.parent
+    local: Dict[str, Dict[str, Any]] = {}
+    extra: List[Dict[str, Any]] = []
+    name: Optional[str] = None
+
+    if eco == "node":
+        data = _read_json(path)
+        name = data.get("name") if isinstance(data.get("name"), str) else None
+        members = _workspace_members(path)
+        for group in _NODE_DEP_GROUPS:
+            deps = data.get(group)
+            for dep, spec in (deps.items() if isinstance(deps, dict) else []):
+                if not isinstance(spec, str):
+                    continue
+                found: Optional[str] = None
+                if spec.startswith(("file:", "link:")):
+                    rel = spec.split(":", 1)[1]
+                    found = str((base / rel[2:] if rel.startswith("//") else base / rel).resolve())
+                elif spec.startswith("workspace:") or dep in members:
+                    found = members.get(dep)
+                else:
+                    continue
+                local[_normalize_package_name(dep)] = {"name": dep, "path": found}
+
+    elif eco == "python":
+        if path.name.endswith(".toml"):
+            data = _toml_data(text)
+            name = _python_project_name(data)
+            tool = data.get("tool") if isinstance(data.get("tool"), dict) else {}
+            sources = ((tool.get("uv") or {}).get("sources") or {}) if isinstance(tool.get("uv"), dict) else {}
+            for dep, spec in (sources.items() if isinstance(sources, dict) else []):
+                if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                    local[_normalize_package_name(dep)] = {"name": dep, "path": str((base / spec["path"]).resolve())}
+                elif isinstance(spec, dict) and spec.get("workspace") is True:
+                    local[_normalize_package_name(dep)] = {"name": dep, "path": None}
+            poetry = tool.get("poetry") if isinstance(tool.get("poetry"), dict) else {}
+            groups = [poetry.get("dependencies")] + [g.get("dependencies") for g in (poetry.get("group") or {}).values() if isinstance(g, dict)]
+            for deps in groups:
+                for dep, spec in (deps.items() if isinstance(deps, dict) else []):
+                    if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                        local[_normalize_package_name(dep)] = {"name": dep, "path": str((base / spec["path"]).resolve())}
+        else:
+            for raw in text.splitlines():
+                line = raw.split(" #", 1)[0].strip()
+                target = None
+                if line.startswith(("-e ", "--editable ")):
+                    target = line.split(None, 1)[1].strip()
+                elif line.startswith(("./", "../", "/")) or line.lower().startswith("file:"):
+                    target = line
+                if not target or target.lower().startswith(("git+", "http://", "https://")):
+                    continue
+                target = re.sub(r"\[[^\]]*\]$", "", target.replace("file://", "", 1) if target.lower().startswith("file://") else target)
+                folder = (base / target).resolve()
+                dep = _python_project_name(_toml_data((folder / "pyproject.toml").read_text(encoding="utf-8", errors="ignore"))) \
+                    if (folder / "pyproject.toml").is_file() else None
+                dep = dep or folder.name
+                local[_normalize_package_name(dep)] = {"name": dep, "path": str(folder)}
+                extra.append({"name": dep, "version": None})
+    return name, local, extra
 
 
 # ---------------- License helpers ----------------
@@ -1377,6 +1521,10 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         pairs = parse_packages_config(text)
         deps = [{"name": n, "version": v} for (n, v) in pairs]
 
+    project_name, local_map, local_extra = _inspect_local(path, eco, text)
+    known_names = {_normalize_package_name(d["name"]) for d in deps}
+    deps.extend(d for d in local_extra if _normalize_package_name(d["name"]) not in known_names)
+
     dependency_roots = [{"name": d["name"], "version": d.get("version")} for d in deps]
     transitive, dependency_sources, dependency_edges, dependency_hashes = _expand_from_lockfiles_with_edges(path.parent, eco, deps)
 
@@ -1388,12 +1536,23 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         ]
         deps.extend(transitive)
 
+    for d in deps:  # another project in this repo: never looked up online, never matched to a public package
+        info = local_map.get(_normalize_package_name(d["name"]))
+        if info:
+            d["local"], d["local_path"] = True, info["path"]
+    remote = [d for d in deps if not d.get("local")]
+
     license_risk: List[Dict[str, Any]] = []
     license_sources: Dict[str, str] = {}
 
     for d in deps:
         name = d["name"]
         ver_hint = d.get("version")
+
+        if d.get("local"):
+            license_risk.append({"name": name, "license": "LOCAL", "risk": "low"})
+            license_sources[name] = "local"
+            continue
 
         if eco == "python":
             lic, src = _detect_license_python(name, allow_network=allow_network)
@@ -1415,11 +1574,11 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
 
         license_sources[name] = src
 
-    known_vulns, vuln_sources = _collect_known_vulns(path, eco, deps, allow_network=allow_network)
+    known_vulns, vuln_sources = _collect_known_vulns(path, eco, remote, allow_network=allow_network)
 
     # ---- Standards Compliance Check ----
     standards_compliance = []
-    for d in deps:
+    for d in remote:
         pkg_name = d["name"]
         pkg_version = d.get("version")
         
@@ -1442,7 +1601,7 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
 
             risk_lines.append(f"- {pkg}@{ver} — {vid} ({sev}){fix_txt}")
     else:
-        unpinned = [d["name"] for d in deps if not d.get("version")]
+        unpinned = [d["name"] for d in remote if not d.get("version")]
 
         if unpinned:
             risk_lines.append("- No high or critical vulnerabilities found because some packages are unpinned and cannot be audited precisely.")
@@ -1483,7 +1642,7 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
 
     risk_lines.append("")
 
-    unpinned = [d["name"] for d in deps if not d.get("version")]
+    unpinned = [d["name"] for d in remote if not d.get("version")]
 
     if unpinned:
         risk_lines.append("**Unpinned packages:**")
@@ -1560,6 +1719,8 @@ def analyze_dependencies_file(path: Path, allow_network: bool = False) -> Dict[s
         "dependency_edges": dependency_edges,
         "dependency_hashes": dependency_hashes,
         "dependency_roots": dependency_roots,
+        "project_name": project_name,
+        "local_dependencies": [{"name": d["name"], "path": d.get("local_path")} for d in deps if d.get("local")],
         "has_lockfile": bool(dependency_sources),
         "edges_known": all(src.get("edges_known", True) for src in dependency_sources),
         "license_risk": license_risk,
@@ -1632,7 +1793,7 @@ def transform_analysis_to_findings(
 
     # Map unpinned dependencies
     for dep in analysis_result.get("dependencies", []):
-        if not dep.get("version"):
+        if not dep.get("version") and not dep.get("local"):  # your own project in this repo cannot be pinned
             finding = FindingBuilder.unpinned_dependency(
                 package=dep.get("name", "unknown"),
                 source="manifest",

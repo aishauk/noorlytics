@@ -133,6 +133,8 @@ def build_sbom(
             component["hashes"] = [dict(h) for h in hashes[node["id"]]]
         if version and not exact:
             component["properties"] = [{"name": "noorlytics:declared-version", "value": str(version)}]
+        if node.get("local"):  # not a registry package: say so instead of letting a tool look it up
+            component.setdefault("properties", []).append({"name": "noorlytics:local-project", "value": "true"})
         components.append(component)
 
     dependencies: List[Dict[str, Any]] = [{"ref": ROOT_ID, "dependsOn": list(root.get("requires", []))}]

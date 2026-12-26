@@ -7,10 +7,11 @@ service later. See docs/superpowers/specs/2026-12-23-dependency-graph-design.md.
 
 from __future__ import annotations
 
+import copy
 from collections import deque
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .analyze_dependencies import PROJECT_NODE_ID, _normalize_package_name, _package_key
 
@@ -70,6 +71,7 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
         _normalize_package_name(item.get("name", "")): item
         for item in result.get("license_risk") or []
     }
+    local_by_name = {_normalize_package_name(d.get("name", "")): d.get("path") for d in result.get("local_dependencies") or []}
     vulns_by_name: Dict[str, List[Dict[str, Any]]] = {}
     for vuln in result.get("known_vulns") or []:
         vulns_by_name.setdefault(_normalize_package_name(vuln.get("name", "")), []).append(vuln)
@@ -85,9 +87,10 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
             continue
         norm = _normalize_package_name(name)
         lic = licenses.get(norm, {})
+        is_local = norm in local_by_name
         seen_ids: Set[str] = set()
         vulns = []
-        for vuln in vulns_by_name.get(norm, []):
+        for vuln in [] if is_local else vulns_by_name.get(norm, []):
             vuln_version = vuln.get("version")
             if not _same_version(version, vuln_version):
                 continue
@@ -100,7 +103,7 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
                 "severity": _severity(vuln.get("severity")),
                 "fix_version": vuln.get("fix_version"),
             })
-        license_risk = str(lic.get("risk") or "unknown").lower()
+        license_risk = "none" if is_local else str(lic.get("risk") or "unknown").lower()
         risk = _worst([v["severity"] for v in vulns] + [_license_risk_level(license_risk)])
         packages[node_id] = {
             "id": node_id,
@@ -110,17 +113,20 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
             "depth": None,
             "required_by": [],
             "requires": [],
-            "license": lic.get("license") or "UNKNOWN",
+            "license": None if is_local else (lic.get("license") or "UNKNOWN"),
             "license_risk": license_risk,
             "vulns": vulns,
             "risk": risk,
             "inherited_risk": "none",
             "descendant_count": 0,
             "security_check": (
+                "local" if is_local else
                 "unknown" if mode is None else mode if mode in ("offline", "failed")
                 else "checked" if version else "no_version"
             ),
         }
+        if is_local:
+            packages[node_id]["local"] = {"path": local_by_name[norm]}
 
     # ---- edges (only between known packages, no duplicates, no self loops) ----
     children: Dict[str, List[str]] = {node_id: [] for node_id in packages}
@@ -254,6 +260,7 @@ def build_dependency_graph(result: Dict[str, Any]) -> Dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "manifest": manifest,
         "ecosystem": result.get("ecosystem"),
+        "project_name": result.get("project_name"),
         "has_lockfile": has_lockfile,
         "edges_known": edges_known,
         "vulnerability_check": mode,
@@ -346,3 +353,235 @@ def attach_decisions(
     else:
         graph.pop("decision_context", None)
     return graph
+
+
+# ---------------------------------------------------------------------------
+# Several files, one map (``noor deps-graph <folder>``)
+# ---------------------------------------------------------------------------
+
+MANIFEST_PREFIX = "manifest:"
+
+
+def _combine_checks(checks: List[Optional[str]]) -> Optional[str]:
+    """What the combined map may claim about security look-ups: never more than every file achieved."""
+    if "failed" in checks:
+        return "failed"
+    if checks and all(c == "online" for c in checks):
+        return "online"
+    if checks and all(c == "offline" for c in checks):
+        return "offline"
+    return None
+
+
+def merge_graphs(items: Sequence[Tuple[str, Dict[str, Any]]], *, folder_name: str, folder_path: str) -> Dict[str, Any]:
+    """Merge per-file graphs into one: folder (root) -> dependency files -> packages.
+
+    ``items`` is ``[(relative_path, graph), ...]`` where each graph comes from ``build_dependency_graph``
+    (optionally with ``attach_decisions``). Package ids get an ecosystem prefix so npm ``requests`` and PyPI
+    ``requests`` stay apart; the same package in several files of one ecosystem becomes one node with several
+    parents. Decisions stay per file (their ids are prefixed and they remember their file). The inputs are not modified.
+    """
+    items = list(items)
+    if not items:
+        raise ValueError("Nothing to merge: give at least one dependency graph.")
+    rels = [rel for rel, _ in items]
+    if len(set(rels)) != len(rels):
+        raise ValueError("Every dependency file must have a different path.")
+
+    packages: Dict[str, Dict[str, Any]] = {}
+    children: Dict[str, List[str]] = {}
+    manifests: List[Dict[str, Any]] = []
+    decisions: List[Dict[str, Any]] = []
+    assessed, context, notes = False, None, []
+
+    for idx, (rel, graph) in enumerate(items):
+        eco = graph.get("ecosystem") or "unknown"
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        remap = {i: f"{eco}:{i}" for i in nodes if i != ROOT_ID}
+        asked = [remap[i] for i in nodes[ROOT_ID]["requires"] if i in remap]
+        orphans = [remap[i] for i, n in nodes.items() if i != ROOT_ID and not n["direct"] and not n["required_by"]]
+        has_decisions = "decisions" in graph
+        assessed = assessed or has_decisions
+        for old_id, node in nodes.items():
+            if old_id == ROOT_ID:
+                continue
+            new_id = remap[old_id]
+            decision_ids = [f"m{idx}:{d}" for d in node.get("decision_ids", [])]
+            if new_id not in packages:
+                merged_node = copy.deepcopy(node)
+                merged_node.update(id=new_id, ecosystem=eco, sources=[rel], requires=[], required_by=[],
+                                   direct=False, depth=None)
+                if has_decisions or "decision_ids" in node:
+                    merged_node["decision_ids"] = decision_ids
+                packages[new_id], children[new_id] = merged_node, []
+            else:
+                existing = packages[new_id]
+                existing["sources"].append(rel)
+                have = {v["id"] for v in existing["vulns"]}
+                existing["vulns"].extend(copy.deepcopy(v) for v in node["vulns"] if v["id"] not in have)
+                existing["risk"] = _worst([existing["risk"], node["risk"]] + [v["severity"] for v in existing["vulns"]])
+                if existing.get("license") in (None, "UNKNOWN") and node.get("license") not in (None, "UNKNOWN"):
+                    existing["license"], existing["license_risk"] = node["license"], node["license_risk"]
+                if has_decisions or "decision_ids" in node:
+                    existing.setdefault("decision_ids", []).extend(decision_ids)
+            for child in node["requires"]:
+                if remap[child] not in children[new_id]:
+                    children[new_id].append(remap[child])
+        folder = Path(graph["manifest"]).resolve().parent if graph.get("manifest") else None
+        manifests.append({"id": f"{MANIFEST_PREFIX}{rel}", "rel": rel, "eco": eco, "asked": asked,
+                          "orphans": orphans, "graph": graph, "dir": folder, "name": graph.get("project_name"),
+                          "locals": [(remap[n["id"]], n) for n in nodes.values() if n["id"] != ROOT_ID and n.get("local")]})
+        if has_decisions:
+            context = context or graph.get("decision_context")
+            for d in graph["decisions"]:
+                item = copy.deepcopy(d)
+                item["id"] = f"m{idx}:{d['id']}"
+                item["affected_nodes"] = [remap[i] for i in d.get("affected_nodes", []) if i in remap]
+                item["manifest"] = rel
+                decisions.append(item)
+        for note in graph.get("notes") or []:
+            tagged = f"{rel}: {note}"  # the per-file wording only names the file's base name
+            if tagged not in notes:
+                notes.append(tagged)
+
+    # ---- local projects: a package that IS another file of the folder brings in everything that file needs ----
+    by_dir: Dict[Tuple[str, Path], List[Dict[str, Any]]] = {}
+    by_name: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for m in manifests:
+        if m["dir"] is not None:
+            by_dir.setdefault((m["eco"], m["dir"]), []).append(m)
+        if m["name"]:
+            by_name.setdefault((m["eco"], _normalize_package_name(m["name"])), []).append(m)
+    for m in manifests:
+        for node_id, original in m["locals"]:
+            path = original["local"].get("path")
+            if path:  # the spec names a folder: only the files in exactly that folder
+                targets = by_dir.get((m["eco"], Path(path).resolve()), [])
+            else:     # ``workspace:`` and friends name no folder: a name match, but only if it is unambiguous
+                targets = by_name.get((m["eco"], _normalize_package_name(original["name"])), [])
+                targets = targets if len(targets) == 1 else []
+            targets = [t for t in targets if t is not m]
+            if not targets:
+                continue
+            for target in targets:
+                for child in sorted(set(target["asked"]) | set(target["orphans"])):
+                    if child != node_id and child not in children[node_id]:
+                        children[node_id].append(child)
+            packages[node_id]["local"]["files"] = [t["rel"] for t in targets]
+            packages[node_id]["local"]["file"] = targets[0]["rel"]
+
+    # ---- relationships ----
+    parents: Dict[str, List[str]] = {i: [] for i in packages}
+    for parent, kids in children.items():
+        for kid in kids:
+            parents[kid].append(parent)
+    manifest_ids = [m["id"] for m in manifests]
+    file_requires: Dict[str, List[str]] = {}
+    for m in manifests:
+        file_requires[m["id"]] = sorted(set(m["asked"]) | set(m["orphans"]))
+        for pid in m["asked"]:
+            packages[pid]["direct"] = True
+    for pid, node in packages.items():
+        node["required_by"] = sorted(parents[pid]) + [mid for mid in manifest_ids if pid in file_requires[mid]]
+        node["requires"] = sorted(children[pid])
+
+    # ---- depth: root 0, files 1, packages from 2 (shortest route, cycle safe) ----
+    queue = deque()
+    for mid in manifest_ids:
+        for pid in file_requires[mid]:
+            if packages[pid]["depth"] is None:
+                packages[pid]["depth"] = 2
+                queue.append(pid)
+    while queue:
+        current = queue.popleft()
+        for kid in children[current]:
+            if packages[kid]["depth"] is None:
+                packages[kid]["depth"] = packages[current]["depth"] + 1
+                queue.append(kid)
+    for node in packages.values():  # cannot happen for graphs built by build_dependency_graph; stay safe anyway
+        if node["depth"] is None:
+            node["depth"] = 2
+
+    def below(start: Sequence[str]) -> Set[str]:
+        seen: Set[str] = set()
+        stack = list(start)
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(children[cur])
+        return seen
+
+    for pid, node in packages.items():
+        seen = below(children[pid]) - {pid}
+        node["descendant_count"] = len(seen)
+        node["inherited_risk"] = _worst(packages[d]["risk"] for d in seen)
+
+    manifest_nodes = []
+    for m in manifests:
+        seen = below(file_requires[m["id"]])
+        g = m["graph"]
+        manifest_nodes.append({
+            "id": m["id"], "kind": "manifest", "name": m["rel"], "version": None, "ecosystem": m["eco"],
+            "direct": False, "depth": 1, "required_by": [ROOT_ID], "requires": file_requires[m["id"]],
+            "license": None, "license_risk": "none", "vulns": [], "risk": "none",
+            "inherited_risk": _worst(packages[d]["risk"] for d in seen), "descendant_count": len(seen),
+            "has_lockfile": bool(g.get("has_lockfile")), "edges_known": g.get("edges_known", True) is not False,
+            "direct_count": len(m["asked"]),
+            **({"decision_ids": []} if assessed else {}),
+        })
+
+    root = {
+        "id": ROOT_ID, "name": folder_name or "folder", "version": None, "direct": False, "depth": 0,
+        "required_by": [], "requires": manifest_ids, "license": None, "license_risk": "none", "vulns": [],
+        "risk": "none", "inherited_risk": _worst(n["risk"] for n in packages.values()),
+        "descendant_count": len(packages),
+    }
+
+    ordered = sorted(packages.values(), key=lambda n: (n["depth"], n["name"].lower(), n["id"]))
+    edges = [{"source": ROOT_ID, "target": mid} for mid in manifest_ids]
+    edges += [{"source": mid, "target": pid} for mid in manifest_ids for pid in file_requires[mid]]
+    edges += [{"source": s, "target": t} for s in sorted(children) for t in sorted(children[s])]
+
+    by_risk = {level: 0 for level in RISK_ORDER}
+    for node in ordered:
+        by_risk[node["risk"]] += 1
+    direct_count = sum(1 for n in ordered if n["direct"])
+    max_depth = max((n["depth"] for n in ordered), default=1)
+    ecosystems = {m["eco"] for m in manifests}
+    graphs = [m["graph"] for m in manifests]
+    summary: Dict[str, Any] = {
+        "total": len(ordered), "direct": direct_count, "transitive": len(ordered) - direct_count,
+        "max_depth": max_depth, "levels": max_depth - 1, "files": len(manifests),
+        "vulnerable": sum(1 for n in ordered if n["vulns"]),
+        "risky_licenses": sum(1 for n in ordered if n["license_risk"] == "high"),
+        "unknown_licenses": sum(1 for n in ordered if n["license_risk"] == "unknown"),
+        "by_risk": by_risk,
+    }
+    out: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "manifest": folder_path,
+        "ecosystem": next(iter(ecosystems)) if len(ecosystems) == 1 else "mixed",
+        "has_lockfile": any(g.get("has_lockfile") for g in graphs),
+        "edges_known": all(g.get("edges_known", True) is not False for g in graphs if g.get("has_lockfile")),
+        "vulnerability_check": _combine_checks([g.get("vulnerability_check") for g in graphs]),
+        "notes": notes,
+        "summary": summary,
+        "nodes": [root] + manifest_nodes + ordered,
+        "edges": edges,
+    }
+    if assessed:
+        decisions.sort(key=lambda d: (_PRIORITIES.index(d["priority"]) if d["priority"] in _PRIORITIES else len(_PRIORITIES),
+                                      d["title"].lower(), str(d["id"])))
+        order = {n["id"]: i for i, n in enumerate(ordered)}
+        nodes_by_id = {n["id"]: n for n in ordered}
+        for d in decisions:
+            d["affected_nodes"] = sorted(set(d["affected_nodes"]), key=lambda i: order.get(i, 0))
+        for node in ordered:
+            node["decision_ids"] = [d["id"] for d in decisions if node["id"] in d["affected_nodes"]]
+        out["decisions"] = decisions
+        summary["decisions"] = {"total": len(decisions), **{p: sum(1 for d in decisions if d["priority"] == p) for p in _PRIORITIES}}
+        if context:
+            out["decision_context"] = {k: v for k, v in context.items() if k != "assessment_version"}
+    return out

@@ -295,6 +295,13 @@ and dependency edges. It currently supports `package-lock.json` for Node.js and
 lockfile next to the manifest, it can only analyze the dependencies declared
 directly in that manifest.
 
+Give `analyze-deps` a **folder** (`noor analyze-deps .`) and it analyzes every `package.json`,
+`pyproject.toml`, `requirements*.txt` and `packages.config` under it (`node_modules`, virtualenvs and build
+folders are skipped). Each file gets its own set of reports in `reports/<folder>.analysis/`, named after its
+path (for example `web_package.json.deps.json`), and one broken file never stops the others.
+`--auto-upgrade` runs file by file; `--undo` restores each file it finds one by one and never reverts the
+whole folder.
+
 ### deps-graph
 
 Draws every dependency, including the ones your dependencies bring in, as one
@@ -307,11 +314,43 @@ on something risky get a dashed outline.
 noor deps-graph pyproject.toml                 # writes reports/pyproject.toml.graph.html
 noor deps-graph package.json --network --open  # include live security look-ups, open in browser
 noor deps-graph requirements.txt -o map.html --json   # custom path + graph data as JSON
+noor deps-graph . --open                       # a whole folder: every dependency file under it
 ```
+
+**Folders.** Give `deps-graph` a folder instead of a file and it finds every `package.json`,
+`pyproject.toml`, `requirements*.txt` and `packages.config` inside it (any depth). `node_modules`,
+virtualenvs, build folders and symlinks are skipped. You get, in `reports/<folder>.deps/` (or the
+folder you pass with `-o`):
+
+- **`all.graph.html`: everything together.** One map: your folder, then each dependency file, then the
+  packages each one asks for and everything those bring in. A package used by several files is drawn once
+  and linked to each of them, so you can see what is shared. Click a file to see what it asks for; the
+  "What to do first" list names the file each decision came from.
+- one map per file, and an `index.html` that lists them all (packages used, security, decisions).
+
+```bash
+noor deps-graph . --open                 # all of the above, opens the index
+noor deps-graph . -o everything.html     # just the one combined map, as a single file
+```
+
+**Projects that depend on each other.** When a package in one file is really another project of the same
+folder, the map follows it: `file:`/`link:`/`workspace:` dependencies and npm workspace members in
+`package.json`, `path`/`workspace` sources in `pyproject.toml` (uv and Poetry), and `-e ../lib` lines in
+`requirements*.txt`. The local project is drawn where it is used and brings in everything its own file needs,
+so a risk inside it shows on every file that uses it. A name match alone is never enough (a public package
+that happens to share a folder's name is not linked), and ambiguous matches are left unlinked. Local projects
+are never sent to OSV or the registries, have no public licence to check, and never trigger "unknown licence"
+or "unpinned" decisions. A local project that is not among the scanned files is marked as such and drawn
+without its dependencies; on a single-file map the panel tells you to scan the whole folder.
+
+Packages are told apart by ecosystem (an npm `requests` is not the PyPI `requests`). A file that cannot be
+read is listed in the index and left out of the combined map; the rest still run. `--network`, `--json`,
+`--context`, `--save-history` and `--open` apply to every file (decisions are saved per file). The combined
+map has no SBOM download (an SBOM is per ecosystem); use `noor sbom <file>` or the per-file maps for that.
 
 ```bash
 --offline / --network   # --network adds known security problems (default: offline)
---output (-o) PATH      # where to write the HTML (default: reports/<manifest>.graph.html)
+--output (-o) PATH      # a file: the HTML (default: reports/<manifest>.graph.html); a folder scan: an output folder, or name.html for one combined file
 --json                  # also write the graph data (schema_version 1) next to the HTML
 --open / --no-open      # open the report in your browser (default: no)
 ```

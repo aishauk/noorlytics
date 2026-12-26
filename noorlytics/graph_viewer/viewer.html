@@ -131,6 +131,10 @@ svg.hovering .node.hl { opacity: 1; }
 .node.inh-medium .body, .node.inh-high .body, .node.inh-critical .body { stroke-dasharray: 5 3; }
 .node.inh-medium { --c: var(--r-medium); --b: var(--r-medium); } .node.inh-high { --c: var(--r-high); --b: var(--r-high); } .node.inh-critical { --c: var(--r-critical); --b: var(--r-critical); }
 .node.project .body { fill: var(--ink-solid); stroke: var(--ink-solid); }
+.node.manifest:not([class*="inh-"]) { --b: var(--ink-solid); }
+.node.manifest .body { fill: var(--surface); stroke-width: 1.75; }
+.node.manifest .filemark { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.node.manifest .name { font-weight: 700; }
 .node.project text { fill: var(--ink-solid-text); }
 .node text { fill: var(--ink); pointer-events: none; font-family: var(--font); }
 .node .name { font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
@@ -206,6 +210,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
   var RANK = { none: 0, low: 1, medium: 2, high: 3, critical: 4 };
   var COLLAPSE_ABOVE = 50, NODE_W = 250, NODE_H = 48, COL_W = 320, ROW_H = 62, PAD = 28;
 
+  var COMBINED = false;
   var G, byId = {}, byDecision = {}, treeParent = {}, treeKids = {}, sizes = {};
   var PRI_LABEL = { P1: 'Urgent', P2: 'High', P3: 'Medium', P4: 'Low' };
   var state = { collapsed: new Set(), problems: false, query: '', selected: null, zoom: 1 };
@@ -230,9 +235,14 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
     return e;
   }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
-  function label(id) { var n = byId[id]; return id === ROOT ? 'your project' : n.name + (n.version ? ' ' + n.version : ''); }
+  function label(id) { var n = byId[id]; return id === ROOT ? (COMBINED ? 'your folder' : 'your project') : n.name + (n.version ? ' ' + n.version : ''); }
+  function truncLeft(t, max) { return t.length > max ? '…' + t.slice(t.length - (max - 1)) : t; }
   function trunc(t, max) { return t.length > max ? t.slice(0, max - 1) + '…' : t; }
-  function hasProblem(n) { return n.vulns.length > 0 || RANK[n.risk] >= 2 || RANK[n.inherited_risk] >= 2 || (n.decision_ids || []).length > 0; }
+  var ECO = { python: 'Python', node: 'JavaScript (npm)', dotnet: '.NET' };
+  function isFile(n) { return n.kind === 'manifest'; }
+  function base(path) { var i = String(path).lastIndexOf('/'); return i < 0 ? String(path) : String(path).slice(i + 1); }
+  function dirOf(path) { var i = String(path).lastIndexOf('/'); return i < 0 ? '(top folder)' : String(path).slice(0, i); }
+  function hasProblem(n) { return !isFile(n) && (n.vulns.length > 0 || RANK[n.risk] >= 2 || RANK[n.inherited_risk] >= 2 || (n.decision_ids || []).length > 0); }
   // "risk-x" when the package itself has a problem, "inh-x" when only something below it does.
   function riskClass(n) {
     if (n.risk !== 'none') return 'risk-' + n.risk;
@@ -268,6 +278,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       throw new Error('unsupported graph data (expected schema_version 1)');
     }
     G = graph;
+    COMBINED = graph.nodes.some(function (n) { return n.kind === 'manifest'; });
     (G.decisions || []).forEach(function (d) { byDecision[d.id] = d; });
     G.nodes.forEach(function (n) { byId[n.id] = n; treeKids[n.id] = []; });
     G.nodes.forEach(function (n) {
@@ -307,7 +318,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
     if (!state.problems && !state.query) return null;
     var q = state.query.toLowerCase();
     var hits = G.nodes.filter(function (n) {
-      return n.id !== ROOT && (!state.problems || hasProblem(n)) && (!q || n.name.toLowerCase().indexOf(q) !== -1);
+      return n.id !== ROOT && !isFile(n) && (!state.problems || hasProblem(n)) && (!q || n.name.toLowerCase().indexOf(q) !== -1);
     });
     var set = ancestors(hits.map(function (n) { return n.id; }));
     set.add(ROOT);
@@ -374,6 +385,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       var n = byId[id], p = pos[id], isRoot = id === ROOT;
       var cls = 'node';
       if (isRoot) cls += ' project';
+      else if (isFile(n)) cls += ' manifest' + (riskClass(n) ? ' ' + riskClass(n) : '');
       else {
         if (riskClass(n)) cls += ' ' + riskClass(n);
         if (q && n.name.toLowerCase().indexOf(q) !== -1) cls += ' match';
@@ -381,11 +393,12 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       if (state.selected === id) cls += ' sel';
       var g = s('g', { 'class': cls, 'data-id': id, transform: 'translate(' + p.x + ',' + p.y + ')', tabindex: '0', role: 'button', 'aria-label': label(id) + (isRoot ? '' : '. ' + statusText(n)) });
       g.appendChild(s('rect', { 'class': 'body', width: NODE_W, height: NODE_H, rx: 12 }));
-      if (!isRoot) g.appendChild(s('circle', { 'class': 'dot', cx: 19, cy: NODE_H / 2, r: 5.5 }));
+      if (isFile(n)) g.appendChild(s('rect', { 'class': 'filemark', x: 14, y: NODE_H / 2 - 6, width: 10, height: 12, rx: 2 }));
+      else if (!isRoot) g.appendChild(s('circle', { 'class': 'dot', cx: 19, cy: NODE_H / 2, r: 5.5 }));
       var ver = !isRoot && n.version ? (/^\d/.test(n.version) ? 'v' : '') + n.version : '', verShown = trunc(ver, 14);
       var verW = ver ? Math.round(verShown.length * 6.6 + 14) : 0;
       var nameMax = isRoot ? 24 : Math.max(6, Math.floor((NODE_W - 34 - verW - 24) / 7.6));
-      g.appendChild(s('text', { 'class': 'name', x: isRoot ? 20 : 34, y: isRoot ? 29 : 21 }, isRoot ? 'Your project: ' + trunc(n.name, 20) : trunc(n.name, nameMax)));
+      g.appendChild(s('text', { 'class': 'name', x: isRoot ? 20 : 34, y: isRoot ? 29 : 21 }, isRoot ? (COMBINED ? 'Folder: ' : 'Your project: ') + trunc(n.name, 20) : isFile(n) ? truncLeft(n.name, nameMax) : trunc(n.name, nameMax)));
       if (ver) {
         // The version sits in its own pill so it is the second thing you read, not small print.
         g.appendChild(s('rect', { 'class': 'verbox', x: NODE_W - 16 - verW, y: 7, width: verW, height: 19, rx: 9.5 }));
@@ -397,7 +410,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
         g.appendChild(s('rect', { 'class': 'dchip ' + top.priority.toLowerCase(), x: NODE_W - 50, y: 28, width: 30, height: 15, rx: 7.5 }));
         g.appendChild(s('text', { 'class': 'dchip-text', x: NODE_W - 35, y: 38.7 }, top.priority));
       }
-      g.appendChild(s('title', {}, isRoot ? n.name : n.name + (n.version ? ' ' + n.version : '')));
+      g.appendChild(s('title', {}, isRoot || isFile(n) ? n.name : n.name + (n.version ? ' ' + n.version : '')));
       g.addEventListener('click', function () { select(id); });
       g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(id); } });
       g.addEventListener('mouseenter', function () { highlight(id); });
@@ -422,9 +435,11 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
   }
 
   function statusText(n) {
+    if (isFile(n)) return (ECO[n.ecosystem] || 'Dependency file') + ' · ' + plural(n.direct_count || 0, 'package', 'packages');
     if (n.vulns.length) return n.risk.charAt(0).toUpperCase() + n.risk.slice(1) + ' security risk';
     if (n.license_risk === 'high') return 'Licence needs review';
     if (RANK[n.inherited_risk] >= 2) return 'Needs a risky package';
+    if (n.local) return 'Local project';
     if (n.license_risk === 'unknown') return 'Licence unknown';
     if (n.license_risk === 'medium') return 'Licence has conditions';
     return 'No known problems';
@@ -475,21 +490,67 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
     return Array.from(seen);
   }
 
+  function localSection(n) {
+    var files = (n.local.files || []).map(function (r) { return 'manifest:' + r; }).filter(function (i) { return byId[i]; });
+    if (files.length) {
+      return section('Local project', [
+        h('p', { text: 'This package is not downloaded from a registry. It is a project inside this folder, defined by:' }), linkList(files, 4),
+        h('p', { text: 'Everything it needs is shown below it, so risks in it count for the files that use it.' })
+      ]);
+    }
+    var where = n.local.path ? ' (' + n.local.path + ')' : '';
+    return section('Local project', [
+      h('p', { text: 'This package is not downloaded from a registry. It is another project of yours' + where + '.' }),
+      h('p', { text: COMBINED
+        ? 'Its own dependencies are not shown, because it is not one of the scanned dependency files.'
+        : 'Its own dependencies are not shown here. Scan the whole folder (noor deps-graph <folder>) to include them.' })
+    ]);
+  }
+
+  function renderFilePanel(n, panel) {
+    var out = [h('h2', { text: n.name })];
+    out.push(h('p', { 'class': 'status ' + riskClass(n), text: (ECO[n.ecosystem] || 'Dependency') + ' dependency file' }));
+    out.push(h('p', { text: 'This dependency file asks for ' + plural(n.direct_count || 0, 'package', 'packages') + ' directly (' +
+      n.descendant_count + ' counting everything below it).' }));
+    if (!n.has_lockfile) out.push(h('p', { text: 'No lockfile was found next to it, so only the packages it lists are shown, not what they bring in.' }));
+    else if (n.edges_known === false) out.push(h('p', { text: 'Its lockfile does not say which package needs which, so packages are shown beside each other.' }));
+    var asked = (n.requires || []).filter(function (i) { return byId[i] && byId[i].direct; });
+    out = out.concat(section('Asks for', asked.length ? [linkList(asked, 10)] : [h('p', { text: 'It does not list any packages.' })]));
+    if (RANK[n.inherited_risk] >= 2) {
+      var risky = descendants(n.id).filter(function (d) { return hasProblem(byId[d]); })
+        .sort(function (a, b) { return RANK[byId[b].risk] - RANK[byId[a].risk]; });
+      out = out.concat(section('Risk further down', [
+        h('p', { text: 'Something this file brings in has a ' + n.inherited_risk + ' problem:' }), linkList(risky, 6)
+      ]));
+    }
+    out.forEach(function (e) { panel.appendChild(e); });
+  }
+
   function renderPanel(id) {
     var panel = $('panel'), n = byId[id], out = [];
     while (panel.firstChild) panel.removeChild(panel.firstChild);
+    if (id === ROOT && COMBINED) {
+      panel.appendChild(h('h2', { text: 'Your folder: ' + n.name }));
+      panel.appendChild(h('p', { text: 'It holds ' + plural(G.summary.files, 'dependency file', 'dependency files') + '. Together they ask for ' +
+        plural(G.summary.direct, 'package', 'packages') + ' directly; everything else is pulled in by those.' }));
+      panel.appendChild(h('p', { text: 'A package used by several files is drawn once and linked to each of them.' }));
+      return;
+    }
     if (id === ROOT) {
       panel.appendChild(h('h2', { text: 'Your project' }));
       panel.appendChild(h('p', { text: 'You ask for ' + plural(G.summary.direct, 'package', 'packages') + ' directly. Everything else is pulled in by those.' }));
       return;
     }
+    if (isFile(n)) { renderFilePanel(n, panel); return; }
     out.push(h('h2', {}, [n.name + ' ', n.version ? h('span', { 'class': 'badge', text: n.version }) : null]));
     out.push(h('p', { 'class': 'status ' + riskClass(n), text: statusText(n) + '.' }));
+    if (n.local) out = out.concat(localSection(n));
     var decs = (n.decision_ids || []).map(function (i) { return byDecision[i]; }).filter(Boolean);
     if (decs.length) {
       out.push(h('h3', { text: 'Decisions about this package' }));
       decs.forEach(function (d) {
         out.push(h('p', { 'class': 'dec-title', text: d.priority + ' · ' + (PRI_LABEL[d.priority] || '') + ' — ' + d.title }));
+        if (d.manifest) out.push(h('p', { text: 'From the check of ' + d.manifest }));
         if (d.recommended_action) out.push(h('p', { text: 'Recommended: ' + d.recommended_action }));
         out.push(h('p', { text: 'Who: ' + human(d.owner_hint) + ' · Timeframe: ' + d.target_timeframe + ' · Effort: ' + d.effort_estimate }));
         if (d.rationale) out.push(h('p', { text: 'Why: ' + d.rationale }));
@@ -497,14 +558,18 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       });
     }
 
-    var others = (n.required_by || []).filter(function (p) { return p !== ROOT; });
-    if (n.direct) {
+    var fileParents = (n.required_by || []).filter(function (p) { return byId[p] && isFile(byId[p]); });
+    var others = (n.required_by || []).filter(function (p) { return p !== ROOT && !(byId[p] && isFile(byId[p])); });
+    if (COMBINED && n.direct) {
+      out = out.concat(section('Where it comes from', [h('p', { text: 'A dependency file asks for this package itself:' }), linkList(fileParents, 8)]));
+      if (others.length) out.push(h('p', { text: 'It is also needed by:' }), linkList(others, 8));
+    } else if (n.direct) {
       out = out.concat(section('Where it comes from', [h('p', { text: 'You asked for this package yourself.' })]));
       if (others.length) out.push(h('p', { text: 'It is also needed by:' }), linkList(others, 8));
     } else if (!others.length) {
       out = out.concat(section('Where it comes from', [
         h('p', { text: 'Your project did not ask for this directly, and the lockfile does not say what needs it.' })
-      ]));
+      ].concat(fileParents.length ? [h('p', { text: 'It is listed in the lockfile of:' }), linkList(fileParents, 8)] : [])));
     } else {
       var route = [], c = id;
       while (c && c !== ROOT) { route.unshift(label(c)); c = treeParent[c]; }
@@ -515,20 +580,28 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       ]));
     }
 
+    if (COMBINED && (n.sources || []).length) {
+      var files = n.sources.map(function (r) { return 'manifest:' + r; }).filter(function (i) { return byId[i]; });
+      out = out.concat(section('Used by these files', [linkList(files, 10)]));
+    }
+
     var kids = n.requires || [];
     out = out.concat(section('What it brings in', kids.length
       ? [h('p', { text: 'It needs ' + plural(kids.length, 'package', 'packages') + ' directly (' + n.descendant_count + ' counting everything below it):' }), linkList(kids, 8)]
       : [h('p', { text: 'It does not need any other packages.' })]));
 
     var licText;
-    if (n.license_risk === 'high') licText = n.license + ': this licence has strict sharing conditions. Ask your legal team before shipping it inside a product.';
+    if (n.local) licText = 'This is your own project, so there is no public licence to check.';
+    else if (n.license_risk === 'high') licText = n.license + ': this licence has strict sharing conditions. Ask your legal team before shipping it inside a product.';
     else if (n.license_risk === 'unknown' || n.license === 'UNKNOWN') licText = 'We could not work out the licence for this package. It is worth checking before you distribute your software.';
     else if (n.license_risk === 'low') licText = n.license + ': a permissive licence, generally fine for commercial use.';
     else licText = n.license + ': has some conditions, so read it before relying on it.';
     out = out.concat(section('Licence', [h('p', { text: licText })]));
 
     var sec, check = n.security_check || G.vulnerability_check;
-    if (n.vulns.length) {
+    if (n.local) {
+      sec = [h('p', { text: 'Not checked against public advisories: this is your own project. What it brings in is checked as usual.' })];
+    } else if (n.vulns.length) {
       sec = [h('ul', {}, n.vulns.map(function (v) {
         return h('li', { text: v.id + ' (' + v.severity + ') — ' + (v.fix_version ? 'fixed in version ' + v.fix_version + '.' : 'no fixed version is known yet.') });
       }))];
@@ -560,12 +633,14 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
     var sm = G.summary;
     $('manifest').textContent = G.manifest || '';
     var text;
-    if (!sm.total) text = 'This project does not list any packages.';
+    var levels = sm.levels != null ? sm.levels : sm.max_depth;
+    if (!sm.total) text = COMBINED ? 'These ' + plural(sm.files, 'dependency file', 'dependency files') + ' do not list any packages.' : 'This project does not list any packages.';
     else {
-      text = 'Your project uses ' + plural(sm.direct, 'package', 'packages') + ' directly.';
+      text = COMBINED ? 'This folder has ' + plural(sm.files, 'dependency file', 'dependency files') + ', which together use ' + plural(sm.direct, 'package', 'packages') + ' directly.'
+        : 'Your project uses ' + plural(sm.direct, 'package', 'packages') + ' directly.';
       if (G.has_lockfile) {
         if (sm.transitive && G.edges_known === false) text += ' ' + sm.transitive + ' more ' + (sm.transitive === 1 ? 'is' : 'are') + ' listed in the lockfile, which does not say what needs them.';
-        else if (sm.transitive) text += ' ' + sm.transitive + ' more ' + (sm.transitive === 1 ? 'is' : 'are') + ' brought in behind the scenes (up to ' + plural(sm.max_depth, 'level', 'levels') + ' deep).';
+        else if (sm.transitive) text += ' ' + sm.transitive + ' more ' + (sm.transitive === 1 ? 'is' : 'are') + ' brought in behind the scenes (up to ' + plural(levels, 'level', 'levels') + ' deep).';
         else if (G.edges_known !== false) text += ' Nothing else is brought in behind them.';
       }
       var check = G.vulnerability_check;
@@ -585,7 +660,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
       sumEl.appendChild(h('span', { 'class': 'rest', text: text.slice(cut + 2) }));
     } else sumEl.appendChild(h('span', { 'class': 'lead', text: text }));
     var counts = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
-    G.nodes.forEach(function (n) { if (n.id !== ROOT && counts[n.risk] != null) counts[n.risk]++; });
+    G.nodes.forEach(function (n) { if (n.id !== ROOT && !isFile(n) && counts[n.risk] != null) counts[n.risk]++; });
     var unchecked = G.vulnerability_check === 'offline' || G.vulnerability_check === 'failed';
     if (unchecked) { // never present "no problems" for something that was not looked at
       var none = document.querySelector('#legend [data-level="none"]');
@@ -626,7 +701,7 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
     box.hidden = false;
     $('legend-dec').hidden = false;
     if (c.customer_name) bits.push('Prioritised for ' + c.customer_name + (c.industry || c.deployment ? ' (' + [c.industry, c.deployment].filter(Boolean).join(', ') + ')' : '') + '.');
-    if (c.assessment_version) bits.push('Saved to history as version ' + c.assessment_version + '.');
+    if (c.assessment_version && !COMBINED) bits.push('Saved to history as version ' + c.assessment_version + '.');
     bits.push('Click a decision to jump to the package it is about.');
     $('todo-sub').textContent = bits.join(' ');
     if (!G.decisions.length) {
@@ -645,7 +720,8 @@ rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } 
         title,
         d.rationale ? h('div', { 'class': 'why', text: d.rationale }) : null,
         h('div', { 'class': 'facts', text: 'Who: ' + human(d.owner_hint) + ' · Timeframe: ' + d.target_timeframe + ' · Effort: ' + d.effort_estimate }),
-        h('div', { 'class': 'aff', text: aff })
+        h('div', { 'class': 'aff', text: aff }),
+        d.manifest ? h('div', { 'class': 'facts', text: 'From the check of ' + d.manifest }) : null
       ]));
     });
   }

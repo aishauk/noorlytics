@@ -723,7 +723,7 @@ def add_tests_cmd(state: CLIState, path: Path, lang: str):
 
 
 @cli.command("analyze-deps")
-@click.argument("manifest", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("manifest", required=True, type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--offline",
     "allow_network",
@@ -753,7 +753,10 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
     - Supply chain risks
     
     PARAMETERS:
-    - manifest (required): Dependency file to analyze
+    - manifest (required): Dependency file to analyze, or a FOLDER
+      * Folder: finds every package.json, pyproject.toml, requirements*.txt and
+        packages.config under it (node_modules, virtualenvs and build folders are
+        skipped) and analyzes each one. Reports go to reports/<folder>.analysis/
       * requirements.txt: Python pip dependencies
       * pyproject.toml: Modern Python packaging
       * package.json: JavaScript/Node.js packages
@@ -784,12 +787,65 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
     - noor analyze-deps requirements.txt --auto-upgrade  # Auto-upgrade deps
     - noor analyze-deps requirements.txt --auto-upgrade --interactive  # Prompt for each
     - noor analyze-deps requirements.txt --undo  # Restore from backup
+    - noor analyze-deps .                        # Every dependency file under this folder
+    - noor analyze-deps . --undo                 # Restore each dependency file found (one by one)
     """
+    if manifest.is_dir():
+        return _analyze_deps_folder(state, manifest, allow_network, auto_upgrade, interactive, undo)
+
     # Handle --undo flag
     if undo:
         _undo_remediation(manifest)
         return
 
+    _analyze_manifest(state, manifest, allow_network, auto_upgrade, interactive)
+
+
+def _analyze_deps_folder(state: CLIState, root: Path, allow_network: bool, auto_upgrade: bool,
+                         interactive: bool, undo: bool) -> None:
+    """`analyze-deps <folder>`: run the single-file analysis on every dependency file under the folder."""
+    from noorlytics.folder_scan import SUPPORTED_DESCRIPTION, _slug, find_manifests
+
+    root = root.resolve()
+    manifests = find_manifests(root)
+    if not manifests:
+        raise click.ClickException(f"No dependency files found under {root} (looking for {SUPPORTED_DESCRIPTION}).")
+    n = len(manifests)
+    click.echo(f"Found {n} dependency file{'s' if n != 1 else ''} under {root}")
+
+    if undo:  # file by file: undoing a whole folder would also revert unrelated work
+        for manifest in manifests:
+            click.echo(click.style(f"\n── {manifest.relative_to(root).as_posix()}", bold=True))
+            _undo_remediation(manifest)
+        return
+
+    reports_dir = state.reports_dir / f"{root.name or 'project'}.analysis"
+    taken: set = set()
+    outcomes: List[Tuple[str, Optional[str]]] = []
+    for manifest in manifests:
+        relative = manifest.relative_to(root).as_posix()
+        click.echo(click.style(f"\n══ {relative}", fg="cyan", bold=True))
+        try:
+            _analyze_manifest(state, manifest, allow_network, auto_upgrade, interactive,
+                              reports_dir=reports_dir, report_name=_slug(relative, taken))
+            outcomes.append((relative, None))
+        except Exception as exc:  # noqa: BLE001 - one odd file must not stop the others
+            outcomes.append((relative, f"{type(exc).__name__}: {exc}"))
+            click.echo(click.style(f"   ✗ {relative}: {exc}", fg="yellow"))
+
+    failed = [(r, e) for r, e in outcomes if e]
+    click.echo(click.style(f"\n📁  {n - len(failed)} of {n} dependency files analyzed → {reports_dir}", fg="green", bold=True))
+    for relative, error in failed:
+        click.echo(click.style(f"   ✗ {relative}: {error}", fg="yellow"))
+    if len(failed) == n:
+        raise click.ClickException("None of the dependency files could be analyzed.")
+
+
+def _analyze_manifest(state: CLIState, manifest: Path, allow_network: bool, auto_upgrade: bool, interactive: bool,
+                      *, reports_dir: Optional[Path] = None, report_name: Optional[str] = None) -> None:
+    """Analyze one dependency file: print the findings, write the reports, optionally upgrade."""
+    reports_dir = reports_dir or state.reports_dir
+    report_name = report_name or manifest.name
     result = analyze_dependencies_file(manifest, allow_network=allow_network)
 
     # result är en dict med bl.a.:
@@ -811,14 +867,14 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
 
     # 3) Spara JSON-rapport (inkl. beroendegrafen för visualisering)
     result["dependency_graph"] = build_dependency_graph(result)
-    out_json = state.reports_dir / f"{manifest.name}.deps.json"
+    out_json = reports_dir / f"{report_name}.deps.json"
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     click.echo(click.style(f"📝  Dependency JSON report saved → {out_json}", fg="green", bold=True))
 
     # 4) Transform to normalized verified findings
     findings_collection = transform_analysis_to_findings(result)
-    out_findings_json = state.reports_dir / f"{manifest.name}.findings.json"
+    out_findings_json = reports_dir / f"{report_name}.findings.json"
     findings_collection.to_json_file(str(out_findings_json))
     
     # Show findings statistics
@@ -833,8 +889,8 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
     # 5) (Valfritt men nice) – spara en Markdown-rapport också
     notes_md = result.get("notes_md")
     if notes_md:
-        out_md = _next_versioned_markdown_path(state.reports_dir, f"{manifest.name}.deps")
-        _save_and_print(notes_md, out_md, header=f"{manifest.name} – dependencies")
+        out_md = _next_versioned_markdown_path(reports_dir, f"{report_name}.deps")
+        _save_and_print(notes_md, out_md, header=f"{report_name} – dependencies")
 
     # 6) ---- Standards Compliance Check ----
     standards_compliance = result.get("standards_compliance") or []
@@ -860,7 +916,7 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
                 click.echo(f"      Remediation: {issue['remediation']}")
         
         # Save compliance findings
-        out_compliance_json = state.reports_dir / f"{manifest.name}.compliance.json"
+        out_compliance_json = reports_dir / f"{report_name}.compliance.json"
         out_compliance_json.write_text(json.dumps(standards_compliance, indent=2, ensure_ascii=False), encoding="utf-8")
         click.echo(click.style(f"\n📝 Compliance findings saved → {out_compliance_json}", fg="green", bold=True))
     else:
@@ -935,7 +991,7 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
             click.echo(f"  ⊘ Skipped:   {skipped}")
 
             # Save upgrade results
-            upgrade_json = state.reports_dir / f"{manifest.name}.upgrade_results.json"
+            upgrade_json = reports_dir / f"{report_name}.upgrade_results.json"
             upgrade_json.write_text(
                 json.dumps([r.to_dict() for r in upgrade_results], indent=2, ensure_ascii=False),
                 encoding="utf-8"
@@ -1021,8 +1077,68 @@ def sbom_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optio
         click.echo(click.style("   ⚠️  The vulnerability look-up failed, so none are listed. Try again later.", fg="yellow"))
 
 
+def _deps_graph_folder(state, root: Path, allow_network: bool, output: Optional[Path], write_json: bool,
+                       open_browser: bool, with_decisions: bool, context: Optional[Path], save_history: bool):
+    """`deps-graph <folder>`: every dependency file under the folder, drawn together and one by one.
+
+    ``-o name.html`` writes only the one combined map; otherwise ``-o`` (or reports/<folder>.deps/) is a folder
+    holding the combined map, one map per file and an index.
+    """
+    from noorlytics.folder_scan import (
+        SUPPORTED_DESCRIPTION, find_manifests, scan_folder, write_combined_file, write_folder_report,
+    )
+
+    if not find_manifests(root):
+        raise click.ClickException(f"No dependency files found under {root} (looking for {SUPPORTED_DESCRIPTION}).")
+    one_file = output is not None and output.suffix.lower() == ".html"
+    out_dir = None if one_file else (output or (state.reports_dir / f"{root.resolve().name or 'project'}.deps"))
+    if one_file and output.is_dir():
+        raise click.ClickException(f"{output} is a folder. Name an .html file, or leave -o out.")
+    if out_dir is not None and out_dir.exists() and not out_dir.is_dir():
+        raise click.ClickException(f"{out_dir} is a file. For a folder scan, -o must be a folder (or end in .html for one combined file).")
+    if with_decisions:  # a bad customer context would fail every file the same way, so say it once
+        try:
+            CustomerContext.from_json_file(str(context or DEFAULT_TEMPLATE_PATH))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise click.ClickException(f"Could not read the customer context {context or DEFAULT_TEMPLATE_PATH}: {exc}")
+
+    def progress(entry):
+        if entry.error:
+            click.echo(click.style(f"   ✗ {entry.relative}: {entry.error}", fg="yellow"))
+        else:
+            click.echo(f"   ✓ {entry.relative}")
+
+    count = len(find_manifests(root))
+    click.echo(f"Found {count} dependency file{'s' if count != 1 else ''} under {root}")
+    entries = scan_folder(root, allow_network=allow_network, with_decisions=with_decisions, context_path=context,
+                          save_history=save_history, on_progress=progress)
+    failed = [e for e in entries if e.error]
+    if len(failed) == len(entries):
+        raise click.ClickException("None of the dependency files could be read, so no maps were made.")
+    n = len(entries)
+    if one_file:
+        written = write_combined_file(root, entries, output, write_json=write_json)
+        click.echo(click.style(f"🗺️  {n} dependency file{'s' if n != 1 else ''} in one map → {written}", fg="green", bold=True))
+        target = written
+    else:
+        result = write_folder_report(root, entries, out_dir, allow_network=allow_network, write_json=write_json)
+        click.echo(click.style(f"🗺️  {n} dependency file{'s' if n != 1 else ''} → index saved → {result.index}", fg="green", bold=True))
+        click.echo(f"   Everything together → {result.combined}")
+        target = result.index
+    if failed:
+        where = "the combined map" if one_file else "the combined map and are listed in the index"
+        click.echo(click.style(f"   ⚠️  {len(failed)} could not be read and {'is' if len(failed) == 1 else 'are'} left out of {where}.", fg="yellow"))
+    for e in entries:
+        if e.save_error:
+            click.echo(click.style(f"   ⚠️  {e.relative}: decisions were NOT saved to history: {e.save_error}", fg="yellow"))
+    if not allow_network:
+        click.echo(click.style("   ℹ️  Offline run: security problems were not looked up. Add --network for a full check.", fg="cyan"))
+    if open_browser:
+        webbrowser.open(Path(target).resolve().as_uri())
+
+
 @cli.command("deps-graph")
-@click.argument("manifest", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("manifest", required=True, type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--offline",
     "allow_network",
@@ -1036,8 +1152,10 @@ def sbom_cmd(state: CLIState, manifest: Path, allow_network: bool, output: Optio
     flag_value=True,
     help="Allow live registry and OSV lookups so known security problems are included.",
 )
-@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
-              help="Where to write the HTML report (default: reports/<manifest>.graph.html).")
+@click.option("--output", "-o", type=click.Path(path_type=Path), default=None,
+              help="Where to write the report. One dependency file: an HTML file (default: reports/<file>.graph.html). "
+                   "A folder: an output folder with everything (default: reports/<folder>.deps/), or an .html name "
+                   "to write just the one combined map.")
 @click.option("--json", "write_json", is_flag=True, help="Also write the graph data as JSON next to the HTML file.")
 @click.option("--open/--no-open", "open_browser", default=False, help="Open the report in your browser when done.")
 @click.option("--decisions/--no-decisions", "with_decisions", default=True,
@@ -1050,15 +1168,22 @@ def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output:
                    open_browser: bool, with_decisions: bool, context: Optional[Path], save_history: bool):
     """Draw a dependency map that anyone can read.
 
-    Creates ONE self-contained HTML file (no server, nothing leaves your machine)
-    showing the packages your project uses, what each of them brings in, and
-    where the risks are, explained in plain language.
+    Creates self-contained HTML (no server, nothing leaves your machine) showing the packages
+    your project uses, what each of them brings in, and where the risks are, explained in plain language.
+
+    Give it a dependency file for one map, or a FOLDER to find every dependency file inside it
+    (package.json, pyproject.toml, requirements*.txt, packages.config; node_modules, virtualenvs
+    and build folders are skipped). A folder gets ONE map with every file and everything it brings in
+    (all.graph.html), plus one map per file and an index.html. Use -o everything.html to get only the
+    combined map as a single file.
 
     Recursive (transitive) dependencies need a lockfile next to the manifest:
     package-lock.json, uv.lock, poetry.lock or Pipfile.lock.
 
     EXAMPLES:
     - noor deps-graph pyproject.toml
+    - noor deps-graph . --open                      # every dependency file in this folder tree
+    - noor deps-graph . -o everything.html          # just the one combined map
     - noor deps-graph package.json --network --open
     - noor deps-graph requirements.txt -o map.html --json
     - noor deps-graph package.json --context my_company.json --save-history
@@ -1069,6 +1194,11 @@ def deps_graph_cmd(state: CLIState, manifest: Path, allow_network: bool, output:
     """
     if save_history and not with_decisions:
         raise click.UsageError("--save-history needs decisions; remove --no-decisions.")
+    if manifest.is_dir():
+        return _deps_graph_folder(state, manifest, allow_network, output, write_json, open_browser,
+                                  with_decisions, context, save_history)
+    if output is not None and output.is_dir():
+        raise click.UsageError(f"{output} is a folder. Name an .html file, or give deps-graph a folder to scan.")
     result, graph = _load_dependency_graph(manifest, allow_network)
     decision_lines: List[str] = []
     if with_decisions:
