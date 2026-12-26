@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -25,7 +26,9 @@ def render_graph_html(graph: Dict[str, Any], sbom: Optional[Dict[str, Any]] = No
     template = _template()
     if template.count(TOKEN) != 1 or template.count(SBOM_TOKEN) != 1:
         raise RuntimeError("viewer template is missing a data placeholder")
-    return template.replace(TOKEN, _embed(graph)).replace(SBOM_TOKEN, _embed(sbom) if sbom is not None else "null")
+    values = {TOKEN: _embed(graph), SBOM_TOKEN: _embed(sbom) if sbom is not None else "null"}
+    # One pass over the template: a package name that happens to contain a placeholder must not be re-substituted.
+    return re.sub("|".join(re.escape(t) for t in values), lambda m: values[m.group(0)], template)
 
 
 def write_graph_html(graph: Dict[str, Any], out: Path, sbom: Optional[Dict[str, Any]] = None) -> Path:

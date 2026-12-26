@@ -7,127 +7,193 @@
 <style>
 :root {
   color-scheme: light dark;
-  --bg: #f6f6f3; --surface: #ffffff; --ink: #1d2330; --muted: #5b6477; --line: #d5d9e1;
-  --edge: #a3abbb; --edge-hl: #2457d6; --accent: #2457d6; --accent-ink: #ffffff;
-  --r-none: #2f855a; --r-low: #b7791f; --r-medium: #d9650f; --r-high: #c53030; --r-critical: #97266d;
-  --t-none: #ffffff; --t-low: #fdf6e3; --t-medium: #fff0e3; --t-high: #fde8e8; --t-critical: #f9e5f1;
+  --bg: #e8edf3; --surface: #ffffff; --ink: #0e2233; --muted: #566878; --line: #d3dbe4; --grid: #c9d3de;
+  --edge: #9fb0c1; --edge-hl: #3d4fd9; --accent: #3d4fd9; --accent-ink: #ffffff; --accent-soft: #e6e9fb;
+  --ink-solid: #0e2233; --ink-solid-text: #ffffff;
+  --r-none: #1f9d7a; --r-low: #b98a06; --r-medium: #d9650f; --r-high: #cf3636; --r-critical: #94277c;
+  --t-none: #ffffff; --t-low: #fdf7e4; --t-medium: #fff0e2; --t-high: #fdeaea; --t-critical: #f8e6f2;
+  --radius-lg: 16px; --radius-md: 10px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14171f; --surface: #1d222d; --ink: #e8ebf2; --muted: #9ea7ba; --line: #333b4c;
-    --edge: #566078; --edge-hl: #7fa2ff; --accent: #7fa2ff; --accent-ink: #11141b;
-    --r-none: #5fc58f; --r-low: #e0b04a; --r-medium: #f0903f; --r-high: #f26b6b; --r-critical: #e07ab8;
-    --t-none: #1d222d; --t-low: #2e2a1b; --t-medium: #34261a; --t-high: #351f22; --t-critical: #33202d;
+    --bg: #0b1620; --surface: #13212e; --ink: #e6eef5; --muted: #98a9b9; --line: #26384a; --grid: #1f3141;
+    --edge: #44596d; --edge-hl: #8da0ff; --accent: #8da0ff; --accent-ink: #0b1620; --accent-soft: #1d2a4d;
+    --ink-solid: #e6eef5; --ink-solid-text: #0b1620;
+    --r-none: #4fc7a1; --r-low: #e0b84a; --r-medium: #f0903f; --r-high: #f26b6b; --r-critical: #e07ab8;
+    --t-none: #13212e; --t-low: #2a2717; --t-medium: #32251a; --t-high: #351f23; --t-critical: #33202e;
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header, .controls, .legend, #notes, #todo, main { padding-left: 16px; padding-right: 16px; max-width: 1500px; margin-left: auto; margin-right: auto; }
-header { padding-top: 20px; }
-h1 { font-size: 1.35rem; margin: 0 0 2px; }
-.sub { color: var(--muted); font-size: .85rem; margin: 0 0 10px; word-break: break-all; }
-#summary { font-size: 1.05rem; margin: 6px 0 4px; }
-#notes p { margin: 6px 0; padding: 8px 12px; border-left: 4px solid var(--r-low); background: var(--surface); border-radius: 4px; font-size: .9rem; }
-.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 10px; margin-bottom: 8px; }
-.controls input[type=search] { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-width: 200px; font: inherit; }
-button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
-button:hover { border-color: var(--accent); }
-button.link { border: 0; background: none; color: var(--accent); padding: 0 2px; text-decoration: underline; text-align: left; }
-label.check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .82rem; color: var(--muted); margin-bottom: 8px; }
-.legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
-#todo { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding-top: 12px; padding-bottom: 12px; margin-bottom: 14px; max-width: calc(1500px - 32px); }
-#todo h2 { font-size: 1.05rem; margin: 0 0 2px; }
-#todo-sub { margin: 0 0 8px; color: var(--muted); font-size: .85rem; }
-#todo-list { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; display: grid; gap: 8px; }
-.dec { border-left: 5px solid var(--c); background: var(--bg); border-radius: 6px; padding: 7px 12px; --c: var(--line); }
-.dec.p1 { --c: var(--r-critical); } .dec.p2 { --c: var(--r-high); } .dec.p3 { --c: var(--r-medium); } .dec.p4 { --c: var(--r-low); }
-.dec .pri { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c); }
-.dec .title { font-weight: 600; font-size: 1rem; }
-.dec .why, .dec .facts, .dec .aff { font-size: .88rem; margin-top: 2px; }
-.dec .facts, .dec .aff { color: var(--muted); }
-.dchip rect, rect.dchip { fill: var(--c); }
-.dchip-text { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; pointer-events: none; }
-rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } rect.dchip.p3 { --c: var(--r-medium); } rect.dchip.p4 { --c: var(--r-low); }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; padding-bottom: 30px; }
-@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
-#stage { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: auto; height: 68vh; min-height: 320px; }
-#panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; align-self: start; max-height: 68vh; overflow: auto; }
-#panel h2 { font-size: 1.1rem; margin: 0 0 6px; }
-#panel h3 { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 0 3px; }
-#panel p { margin: 3px 0; }
-#panel ul { margin: 3px 0; padding-left: 18px; }
-.badge { display: inline-block; font-size: .78rem; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); vertical-align: 2px; }
-#empty, #error { padding: 28px 20px; font-size: 1.02rem; }
-#error { color: var(--r-high); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+header, #notes, #todo, main { padding-left: 20px; padding-right: 20px; max-width: 1560px; margin-left: auto; margin-right: auto; }
 [hidden] { display: none !important; }
 svg { display: block; }
-.edge { fill: none; stroke: var(--edge); stroke-width: 1.4; }
-.edge.extra { stroke-dasharray: 4 4; opacity: .7; }
-svg.hovering .edge { opacity: .15; }
-svg.hovering .edge.hl { opacity: 1; stroke: var(--edge-hl); stroke-width: 2.4; }
+
+/* ---- header: the summary is the headline ---- */
+header { padding-top: 22px; padding-bottom: 6px; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 14px; }
+h1 { font-size: 1rem; font-weight: 650; letter-spacing: -.005em; margin: 0; }
+.sub { color: var(--muted); font-size: .85rem; margin: 0; word-break: break-all; flex: 1 1 240px; min-width: 0; }
+#summary { margin: 0; max-width: 62rem; }
+#summary .lead { display: block; font-size: clamp(1.45rem, 1.1rem + 1.6vw, 2.1rem); line-height: 1.2; font-weight: 600; letter-spacing: -.022em; text-wrap: balance; }
+#summary .rest { display: block; margin-top: 8px; font-size: 1rem; line-height: 1.55; color: var(--muted); max-width: 52rem; }
+
+/* ---- controls ---- */
+button { font: inherit; font-size: .9rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; transition: border-color .15s, background-color .15s; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--ink-solid); color: var(--ink-solid-text); border-color: var(--ink-solid); font-weight: 600; }
+button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; border-radius: 3px; text-align: left; font-size: inherit; }
+button.link:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 10px; }
+.toolbar .spacer { flex: 1 1 0; }
+.search { position: relative; display: block; }
+.search svg { position: absolute; left: 11px; top: 50%; margin-top: -8px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
+.search input { width: 240px; max-width: 100%; padding: 7px 12px 7px 34px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-size: .9rem; }
+.search input:focus-visible { outline-offset: 0; border-color: var(--accent); }
+label.check { display: inline-flex; gap: 9px; align-items: center; cursor: pointer; font-size: .9rem; }
+label.check input { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; border-radius: 999px; background: var(--line); position: relative; margin: 0; cursor: pointer; transition: background-color .15s; flex: none; }
+label.check input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); transition: transform .15s; }
+label.check input:checked { background: var(--accent); }
+label.check input:checked::after { transform: translateX(14px); }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 8px 8px 0; }
+.seg button:hover { position: relative; z-index: 1; }
+
+/* ---- legend (it also counts) ---- */
+.legend { margin: 0 0 10px; font-size: .86rem; color: var(--muted); }
+.legend .levels { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.legend .levels span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .levels span::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+.legend .keys { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 2px; font-size: .8rem; opacity: .9; }
+.legend em { font-style: normal; }
+.legend b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* ---- notes ---- */
+#notes p { margin: 8px 0 0; padding: 9px 14px; border: 1px solid color-mix(in srgb, var(--r-low) 40%, var(--line)); background: var(--t-low); border-radius: var(--radius-md); font-size: .92rem; }
+
+/* ---- what to do first ---- */
+#todo { margin-top: 18px; margin-bottom: 18px; padding-top: 16px; padding-bottom: 4px; border-top: 1px solid var(--line); }
+#todo h2 { font-size: 1.15rem; font-weight: 650; letter-spacing: -.01em; margin: 0 0 2px; }
+#todo-sub { margin: 0 0 12px; color: var(--muted); font-size: .9rem; max-width: 48rem; }
+#todo-list { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); align-items: start; }
+.dec { --c: var(--line); background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: var(--radius-md); padding: 10px 14px 11px; }
+.dec.p1 { --c: var(--r-critical); } .dec.p2 { --c: var(--r-high); } .dec.p3 { --c: var(--r-medium); } .dec.p4 { --c: var(--r-low); }
+.dec .pri { display: inline-block; font-size: .78rem; font-weight: 700; color: var(--c); margin-bottom: 2px; }
+.dec .title { display: block; font-weight: 650; font-size: 1rem; line-height: 1.35; }
+.dec .why, .dec .facts, .dec .aff { font-size: .88rem; margin-top: 4px; }
+.dec .facts, .dec .aff { color: var(--muted); }
+
+/* ---- workspace: stage + panel ---- */
+main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; padding-bottom: 36px; align-items: start; }
+#workspace { min-width: 0; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } #panel { position: static; max-height: none; } }
+#stage { position: relative; background-color: var(--surface); background-image: radial-gradient(var(--grid) 1px, transparent 1.2px); background-size: 22px 22px; background-attachment: local;
+  border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: auto; height: clamp(420px, 72vh, 860px); scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+#panel { position: sticky; top: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 18px 20px 20px; max-height: calc(100vh - 32px); overflow: auto; scrollbar-width: thin; }
+#panel > p:only-child { color: var(--muted); margin: 0; }
+#panel h2 { font-size: 1.25rem; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; margin: 0 0 8px; word-break: break-word; }
+#panel h3 { font-size: .92rem; font-weight: 650; margin: 18px 0 4px; padding-top: 14px; border-top: 1px solid var(--line); }
+#panel p { margin: 4px 0; }
+#panel ul { margin: 4px 0; padding-left: 18px; }
+#panel li { margin: 2px 0; }
+#panel .status { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 2px; font-weight: 600; }
+#panel .status.risk-low { --c: var(--r-low); }
+#panel .status.risk-medium, #panel .status.inh-medium { --c: var(--r-medium); }
+#panel .status.risk-high, #panel .status.inh-high { --c: var(--r-high); }
+#panel .status.risk-critical, #panel .status.inh-critical { --c: var(--r-critical); }
+#panel .status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--r-none)); flex: none; }
+#panel .dec-title { font-weight: 650; margin-top: 10px; }
+.badge { display: inline-block; font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums; padding: 1px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: 3px; letter-spacing: 0; }
+#empty, #error { padding: 32px 24px; font-size: 1.05rem; max-width: 36rem; }
+#error { color: var(--r-high); }
+
+/* ---- the map: stations and routes ---- */
+.edge { fill: none; stroke: var(--edge); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: opacity .15s; }
+.edge.extra { stroke-width: 1.4; stroke-dasharray: 2 5; opacity: .85; }
+.edge.trail-medium { stroke: var(--r-medium); } .edge.trail-high { stroke: var(--r-high); } .edge.trail-critical { stroke: var(--r-critical); }
+svg.hovering .edge { opacity: .12; }
+svg.hovering .edge.hl { opacity: 1; stroke: var(--edge-hl); stroke-width: 3; stroke-dasharray: none; }
+.node { cursor: pointer; outline: none; --c: var(--r-none); --b: var(--line); --t: var(--t-none); transition: opacity .15s; }
 svg.hovering .node { opacity: .35; }
 svg.hovering .node.hl { opacity: 1; }
-.node { cursor: pointer; outline: none; --c: var(--line); --t: var(--t-none); }
-.node .body { fill: var(--t); stroke: var(--c); stroke-width: 1.4; }
-.node .stripe { fill: var(--c); }
-.node:focus-visible .body, .node.sel .body { stroke: var(--accent); stroke-width: 3; }
-.node.risk-low { --c: var(--r-low); --t: var(--t-low); }
-.node.risk-medium { --c: var(--r-medium); --t: var(--t-medium); }
-.node.risk-high { --c: var(--r-high); --t: var(--t-high); }
-.node.risk-critical { --c: var(--r-critical); --t: var(--t-critical); }
+.node .body { fill: var(--t); stroke: var(--b); stroke-width: 1.25; }
+.node .dot { fill: var(--c); }
+.node:focus-visible .body, .node.sel .body { stroke: var(--accent); stroke-width: 2.75; }
+.node.risk-low { --c: var(--r-low); --t: var(--t-low); --b: color-mix(in srgb, var(--r-low) 55%, var(--line)); }
+.node.risk-medium { --c: var(--r-medium); --t: var(--t-medium); --b: var(--r-medium); }
+.node.risk-high { --c: var(--r-high); --t: var(--t-high); --b: var(--r-high); }
+.node.risk-critical { --c: var(--r-critical); --t: var(--t-critical); --b: var(--r-critical); }
 .node.inh-medium .body, .node.inh-high .body, .node.inh-critical .body { stroke-dasharray: 5 3; }
-.node.inh-medium { --c: var(--r-medium); } .node.inh-high { --c: var(--r-high); } .node.inh-critical { --c: var(--r-critical); }
-.node.project .body { fill: var(--accent); stroke: var(--accent); }
-.node.project text { fill: var(--accent-ink); }
-.node text { fill: var(--ink); pointer-events: none; }
-.node .name { font-size: 13px; font-weight: 600; }
-.node .meta { font-size: 11px; fill: var(--muted); }
-.node .verbox { fill: var(--bg); stroke: var(--c); stroke-width: 1; }
-.node .ver { font-size: 11px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
-.node.match .body { stroke: var(--accent); stroke-width: 3; }
-.toggle circle { fill: var(--surface); stroke: var(--edge); stroke-width: 1.3; }
-.toggle text { font-size: 10px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
-.toggle { cursor: pointer; }
+.node.inh-medium { --c: var(--r-medium); --b: var(--r-medium); } .node.inh-high { --c: var(--r-high); --b: var(--r-high); } .node.inh-critical { --c: var(--r-critical); --b: var(--r-critical); }
+.node.project .body { fill: var(--ink-solid); stroke: var(--ink-solid); }
+.node.project text { fill: var(--ink-solid-text); }
+.node text { fill: var(--ink); pointer-events: none; font-family: var(--font); }
+.node .name { font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+.node .meta { font-size: 11.5px; fill: var(--muted); }
+.node .verbox { fill: var(--accent-soft); }
+.node .ver { font-size: 11px; font-weight: 650; text-anchor: middle; fill: var(--accent); font-variant-numeric: tabular-nums; }
+.node.match .body { stroke: var(--accent); stroke-width: 2.75; }
+.dchip-text { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; pointer-events: none; font-family: var(--font); }
+rect.dchip { fill: var(--c); }
+rect.dchip.p1 { --c: var(--r-critical); } rect.dchip.p2 { --c: var(--r-high); } rect.dchip.p3 { --c: var(--r-medium); } rect.dchip.p4 { --c: var(--r-low); }
+.toggle { cursor: pointer; outline: none; }
+.toggle rect { fill: var(--surface); stroke: var(--edge); stroke-width: 1.4; transition: stroke .15s; }
+.toggle:hover rect, .toggle:focus-visible rect { stroke: var(--accent); }
+.toggle text { font-size: 10.5px; font-weight: 650; fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; font-family: var(--font); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Dependency map</h1>
-  <p class="sub" id="manifest"></p>
+  <div class="top">
+    <h1>Dependency map</h1>
+    <p class="sub" id="manifest"></p>
+    <button type="button" class="primary" id="btn-sbom" hidden title="Software Bill of Materials (CycloneDX 1.5, JSON): every package, version, licence and checksum, for audits and security tools.">Download SBOM</button>
+  </div>
   <p id="summary"></p>
 </header>
 <div id="notes"></div>
-<div class="controls" id="controls" hidden>
-  <input type="search" id="opt-search" placeholder="Find a package…" aria-label="Find a package">
-  <label class="check"><input type="checkbox" id="opt-problems"> Show only packages with problems</label>
-  <button type="button" id="btn-expand">Expand all</button>
-  <button type="button" id="btn-collapse">Collapse all</button>
-  <button type="button" id="zoomout" aria-label="Zoom out">−</button>
-  <button type="button" id="zoomin" aria-label="Zoom in">+</button>
-  <button type="button" id="btn-sbom" hidden title="Software Bill of Materials (CycloneDX 1.5, JSON): every package, version, licence and checksum, for audits and security tools.">Download SBOM</button>
-</div>
-<div class="legend" id="legend" hidden>
-  <span style="--c: var(--r-critical)">Critical risk</span>
-  <span style="--c: var(--r-high)">High risk</span>
-  <span style="--c: var(--r-medium)">Needs a look</span>
-  <span style="--c: var(--r-low)">Minor concern</span>
-  <span style="--c: var(--line)">No known problems</span>
-  <span>Dashed outline = looks fine itself, but needs something risky</span>
-  <span>Dashed line = also needed by another package</span>
-  <span id="legend-dec" hidden>P1–P4 tag = recommended decision (P1 is the most urgent)</span>
-</div>
 <section id="todo" aria-labelledby="todo-title" hidden>
   <h2 id="todo-title">What to do first</h2>
   <p id="todo-sub"></p>
   <ol id="todo-list"></ol>
 </section>
 <main>
-  <section id="stage" aria-label="Dependency graph">
-    <div id="empty" hidden></div>
-    <div id="error" hidden></div>
-    <svg id="svg" role="group" aria-label="Dependencies" hidden></svg>
-  </section>
+  <div id="workspace">
+    <div class="toolbar" id="controls" hidden>
+      <label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+        <input type="search" id="opt-search" placeholder="Find a package…" aria-label="Find a package"></label>
+      <label class="check"><input type="checkbox" id="opt-problems"> Show only packages with problems</label>
+      <span class="spacer"></span>
+      <span class="seg"><button type="button" id="btn-expand">Expand all</button><button type="button" id="btn-collapse">Collapse all</button></span>
+      <span class="seg"><button type="button" id="zoomout" aria-label="Zoom out">−</button><button type="button" id="zoomin" aria-label="Zoom in">+</button></span>
+    </div>
+    <div class="legend" id="legend" hidden>
+      <div class="levels">
+        <span style="--c: var(--r-critical)" data-level="critical"><em>Critical risk</em> <b></b></span>
+        <span style="--c: var(--r-high)" data-level="high"><em>High risk</em> <b></b></span>
+        <span style="--c: var(--r-medium)" data-level="medium"><em>Needs a look</em> <b></b></span>
+        <span style="--c: var(--r-low)" data-level="low"><em>Minor concern</em> <b></b></span>
+        <span style="--c: var(--r-none)" data-level="none"><em>No known problems</em> <b></b></span>
+      </div>
+      <div class="keys">
+        <span>Dashed outline: looks fine itself, but needs something risky</span>
+        <span>Dotted line: also needed by another package</span>
+        <span>Coloured line: leads to a package with a problem</span>
+        <span id="legend-dec" hidden>P1–P4 tag: recommended decision (P1 is the most urgent)</span>
+      </div>
+    </div>
+    <section id="stage" aria-label="Dependency graph">
+      <div id="empty" hidden></div>
+      <div id="error" hidden></div>
+      <svg id="svg" role="group" aria-label="Dependencies" hidden></svg>
+    </section>
+  </div>
   <aside id="panel" aria-live="polite"><p>Click any package to see, in plain words, why it is there and whether it is a problem.</p></aside>
 </main>
 <script>
@@ -138,7 +204,7 @@ svg.hovering .node.hl { opacity: 1; }
   var SVGNS = 'http://www.w3.org/2000/svg';
   var ROOT = '__project__';
   var RANK = { none: 0, low: 1, medium: 2, high: 3, critical: 4 };
-  var COLLAPSE_ABOVE = 50, NODE_W = 250, NODE_H = 44, COL_W = 320, ROW_H = 56, PAD = 24;
+  var COLLAPSE_ABOVE = 50, NODE_W = 250, NODE_H = 48, COL_W = 320, ROW_H = 62, PAD = 28;
 
   var G, byId = {}, byDecision = {}, treeParent = {}, treeKids = {}, sizes = {};
   var PRI_LABEL = { P1: 'Urgent', P2: 'High', P3: 'Medium', P4: 'Low' };
@@ -167,6 +233,25 @@ svg.hovering .node.hl { opacity: 1; }
   function label(id) { var n = byId[id]; return id === ROOT ? 'your project' : n.name + (n.version ? ' ' + n.version : ''); }
   function trunc(t, max) { return t.length > max ? t.slice(0, max - 1) + '…' : t; }
   function hasProblem(n) { return n.vulns.length > 0 || RANK[n.risk] >= 2 || RANK[n.inherited_risk] >= 2 || (n.decision_ids || []).length > 0; }
+  // "risk-x" when the package itself has a problem, "inh-x" when only something below it does.
+  function riskClass(n) {
+    if (n.risk !== 'none') return 'risk-' + n.risk;
+    if (RANK[n.inherited_risk] >= 2) return 'inh-' + n.inherited_risk;
+    return '';
+  }
+  // Lines turn orange/red/plum on the way to a package with a serious problem.
+  function trail(n) {
+    var level = RANK[n.risk] >= RANK[n.inherited_risk] ? n.risk : n.inherited_risk;
+    return RANK[level] >= 2 ? level : '';
+  }
+  // Right-angled route with rounded corners, like a transit line. Children of one package share the same trunk.
+  function route(x1, y1, x2, y2) {
+    var dy = y2 - y1;
+    if (Math.abs(dy) < 1) return 'M' + x1 + ' ' + y1 + ' H' + x2;
+    var xm = x1 + (x2 - x1) / 2, r = Math.min(12, Math.abs(dy) / 2, (x2 - x1) / 2), k = dy > 0 ? 1 : -1;
+    return 'M' + x1 + ' ' + y1 + ' H' + (xm - r) + ' Q' + xm + ' ' + y1 + ' ' + xm + ' ' + (y1 + k * r) +
+      ' V' + (y2 - k * r) + ' Q' + xm + ' ' + y2 + ' ' + (xm + r) + ' ' + y2 + ' H' + x2;
+  }
   function human(t) { return String(t || '').replace(/_/g, ' '); }
   function topDecision(n) {
     var best = null;
@@ -267,8 +352,10 @@ svg.hovering .node.hl { opacity: 1; }
       var a = pos[src], b = pos[dst];
       if (!a || !b) return;
       var x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2;
-      var dx = Math.max(Math.abs(x2 - x1) / 2, 40);
-      var p = s('path', { 'class': 'edge' + (extra ? ' extra' : ''), d: 'M' + x1 + ' ' + y1 + ' C' + (x1 + dx) + ' ' + y1 + ',' + (x2 - dx) + ' ' + y2 + ',' + x2 + ' ' + y2 });
+      var dx = Math.max(Math.abs(x2 - x1) / 2, 40), tr = dst === ROOT ? '' : trail(byId[dst]);
+      var d = !extra && x2 > x1 ? route(x1, y1, x2, y2)
+        : 'M' + x1 + ' ' + y1 + ' C' + (x1 + dx) + ' ' + y1 + ',' + (x2 - dx) + ' ' + y2 + ',' + x2 + ' ' + y2;
+      var p = s('path', { 'class': 'edge' + (extra ? ' extra' : '') + (tr && !extra ? ' trail-' + tr : ''), d: d });
       edgesG.appendChild(p);
       edgeEls.push({ el: p, src: src, dst: dst });
     }
@@ -288,28 +375,27 @@ svg.hovering .node.hl { opacity: 1; }
       var cls = 'node';
       if (isRoot) cls += ' project';
       else {
-        if (n.risk !== 'none') cls += ' risk-' + n.risk;
-        else if (RANK[n.inherited_risk] >= 2) cls += ' inh-' + n.inherited_risk;
+        if (riskClass(n)) cls += ' ' + riskClass(n);
         if (q && n.name.toLowerCase().indexOf(q) !== -1) cls += ' match';
       }
       if (state.selected === id) cls += ' sel';
       var g = s('g', { 'class': cls, 'data-id': id, transform: 'translate(' + p.x + ',' + p.y + ')', tabindex: '0', role: 'button', 'aria-label': label(id) + (isRoot ? '' : '. ' + statusText(n)) });
-      g.appendChild(s('rect', { 'class': 'body', width: NODE_W, height: NODE_H, rx: 9 }));
-      if (!isRoot) g.appendChild(s('rect', { 'class': 'stripe', x: 0, y: 0, width: 6, height: NODE_H, rx: 3 }));
+      g.appendChild(s('rect', { 'class': 'body', width: NODE_W, height: NODE_H, rx: 12 }));
+      if (!isRoot) g.appendChild(s('circle', { 'class': 'dot', cx: 19, cy: NODE_H / 2, r: 5.5 }));
       var ver = !isRoot && n.version ? (/^\d/.test(n.version) ? 'v' : '') + n.version : '', verShown = trunc(ver, 14);
       var verW = ver ? Math.round(verShown.length * 6.6 + 14) : 0;
-      var nameMax = isRoot ? 24 : Math.max(6, Math.floor((NODE_W - 16 - verW - 26) / 7.4));
-      g.appendChild(s('text', { 'class': 'name', x: 16, y: isRoot ? 27 : 19 }, isRoot ? 'Your project: ' + trunc(n.name, 20) : trunc(n.name, nameMax)));
+      var nameMax = isRoot ? 24 : Math.max(6, Math.floor((NODE_W - 34 - verW - 24) / 7.6));
+      g.appendChild(s('text', { 'class': 'name', x: isRoot ? 20 : 34, y: isRoot ? 29 : 21 }, isRoot ? 'Your project: ' + trunc(n.name, 20) : trunc(n.name, nameMax)));
       if (ver) {
         // The version sits in its own pill so it is the second thing you read, not small print.
-        g.appendChild(s('rect', { 'class': 'verbox', x: NODE_W - 20 - verW, y: 5, width: verW, height: 18, rx: 9 }));
-        g.appendChild(s('text', { 'class': 'ver', x: NODE_W - 20 - verW / 2, y: 18 }, verShown));
+        g.appendChild(s('rect', { 'class': 'verbox', x: NODE_W - 16 - verW, y: 7, width: verW, height: 19, rx: 9.5 }));
+        g.appendChild(s('text', { 'class': 'ver', x: NODE_W - 16 - verW / 2, y: 20.5 }, verShown));
       }
-      if (!isRoot) g.appendChild(s('text', { 'class': 'meta', x: 16, y: 35 }, trunc(statusText(n), 38)));
+      if (!isRoot) g.appendChild(s('text', { 'class': 'meta', x: 34, y: 38 }, trunc(statusText(n), 34)));
       var top = isRoot ? null : topDecision(n);
       if (top) {
-        g.appendChild(s('rect', { 'class': 'dchip ' + top.priority.toLowerCase(), x: NODE_W - 48, y: 26, width: 28, height: 14, rx: 7 }));
-        g.appendChild(s('text', { 'class': 'dchip-text', x: NODE_W - 34, y: 36.5 }, top.priority));
+        g.appendChild(s('rect', { 'class': 'dchip ' + top.priority.toLowerCase(), x: NODE_W - 50, y: 28, width: 30, height: 15, rx: 7.5 }));
+        g.appendChild(s('text', { 'class': 'dchip-text', x: NODE_W - 35, y: 38.7 }, top.priority));
       }
       g.appendChild(s('title', {}, isRoot ? n.name : n.name + (n.version ? ' ' + n.version : '')));
       g.addEventListener('click', function () { select(id); });
@@ -323,8 +409,9 @@ svg.hovering .node.hl { opacity: 1; }
         var hidden = state.collapsed.has(id);
         var t = s('g', { 'class': 'toggle', transform: 'translate(' + (p.x + NODE_W) + ',' + (p.y + NODE_H / 2) + ')', role: 'button', tabindex: '0',
           'aria-label': (hidden ? 'Show' : 'Hide') + ' what ' + label(id) + ' brings in' });
-        t.appendChild(s('circle', { r: 13 }));
-        t.appendChild(s('text', {}, hidden ? '+' + Math.min(sizes[id] - 1, 999) : '−'));
+        var tl = hidden ? '+' + Math.min(sizes[id] - 1, 999) : '−', tw = hidden ? Math.max(26, tl.length * 7 + 14) : 24;
+        t.appendChild(s('rect', { x: -tw / 2, y: -12, width: tw, height: 24, rx: 12 }));
+        t.appendChild(s('text', {}, tl));
         function flip(e) { e.stopPropagation(); if (hidden) state.collapsed.delete(id); else state.collapsed.add(id); render(); }
         t.addEventListener('click', flip);
         t.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(e); } });
@@ -397,7 +484,7 @@ svg.hovering .node.hl { opacity: 1; }
       return;
     }
     out.push(h('h2', {}, [n.name + ' ', n.version ? h('span', { 'class': 'badge', text: n.version }) : null]));
-    out.push(h('p', { text: statusText(n) + '.' }));
+    out.push(h('p', { 'class': 'status ' + riskClass(n), text: statusText(n) + '.' }));
     var decs = (n.decision_ids || []).map(function (i) { return byDecision[i]; }).filter(Boolean);
     if (decs.length) {
       out.push(h('h3', { text: 'Decisions about this package' }));
@@ -489,7 +576,25 @@ svg.hovering .node.hl { opacity: 1; }
       if (sm.risky_licenses) text += ' ' + plural(sm.risky_licenses, 'package has a licence', 'packages have licences') + ' that need review.';
       if (sm.unknown_licenses) text += ' We could not determine the licence of ' + plural(sm.unknown_licenses, 'package', 'packages') + '.';
     }
-    $('summary').textContent = text;
+    var cut = text.indexOf('. ', text.indexOf('brought in') >= 0 ? text.indexOf('brought in') : 0);
+    var sumEl = $('summary');
+    while (sumEl.firstChild) sumEl.removeChild(sumEl.firstChild);
+    if (cut > 0 && cut + 2 < text.length) {
+      sumEl.appendChild(h('span', { 'class': 'lead', text: text.slice(0, cut + 1) }));
+      sumEl.appendChild(document.createTextNode(' '));
+      sumEl.appendChild(h('span', { 'class': 'rest', text: text.slice(cut + 2) }));
+    } else sumEl.appendChild(h('span', { 'class': 'lead', text: text }));
+    var counts = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+    G.nodes.forEach(function (n) { if (n.id !== ROOT && counts[n.risk] != null) counts[n.risk]++; });
+    var unchecked = G.vulnerability_check === 'offline' || G.vulnerability_check === 'failed';
+    if (unchecked) { // never present "no problems" for something that was not looked at
+      var none = document.querySelector('#legend [data-level="none"]');
+      none.querySelector('em').textContent = 'Nothing flagged';
+      none.setAttribute('title', 'Security problems were not checked, so this only means no licence or other issue was found.');
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('#legend [data-level]'), function (el) {
+      el.querySelector('b').textContent = String(counts[el.getAttribute('data-level')]);
+    });
     var notes = $('notes');
     (G.notes || []).forEach(function (t) { notes.appendChild(h('p', { text: t })); });
     if (G.vulnerability_check === 'offline') notes.appendChild(h('p', { text: 'The security look-up was turned off, so known security problems were not checked. Re-run with --network for a complete check.' }));

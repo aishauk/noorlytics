@@ -25,7 +25,8 @@ from noorlytics.analyze_dependencies import (
     transform_analysis_to_findings,
 )
 from noorlytics.findings import FindingsCollection, FindingType
-from noorlytics.dependency_graph import attach_decisions, build_dependency_graph
+from noorlytics.dependency_graph import build_dependency_graph
+from noorlytics.scan_service import ScanError, attach_assessment, load_graph
 from noorlytics.graph_report import write_graph_html
 from noorlytics.sbom import build_sbom
 from noorlytics.assessment import (
@@ -949,31 +950,19 @@ def analyze_deps_cmd(state: CLIState, manifest: Path, allow_network: bool, auto_
 
 def _attach_decisions_to_graph(graph, result, manifest: Path, context: Optional[Path], save_history: bool) -> List[str]:
     """Assess the findings, attach the decisions to the graph, optionally save them. Returns lines to print."""
-    context_path = context or DEFAULT_TEMPLATE_PATH
     try:
-        customer = CustomerContext.from_json_file(str(context_path))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise click.ClickException(f"Could not read the customer context {context_path}: {exc}")
-    assessment = AssessmentEngine(customer).assess(transform_analysis_to_findings(result), str(manifest.resolve()))
+        outcome = attach_assessment(graph, result, manifest, context, save_history)
+    except ScanError as exc:
+        raise click.ClickException(str(exc))
 
     lines: List[str] = []
-    version: Optional[int] = None
     if save_history:
-        from noorlytics.decision_store import DecisionStore, DecisionStoreError
-        try:
-            store = DecisionStore()
-            version = store.store_assessment(assessment.decisions, customer, str(manifest)) or None
-            lines.append(
-                click.style(f"   💾 Decisions saved to history as version {version} ({store.db_path})", fg="green") if version
-                else "   No decisions to save."
-            )
-        except (DecisionStoreError, OSError) as exc:
-            lines.append(click.style(f"   ⚠️  Decisions were NOT saved to history: {exc}", fg="yellow"))
-    attach_decisions(
-        graph, assessment.decisions,
-        {"customer_name": customer.customer_name, "industry": customer.industry, "deployment": customer.deployment},
-        version=version,
-    )
+        if outcome.save_error:
+            lines.append(click.style(f"   ⚠️  Decisions were NOT saved to history: {outcome.save_error}", fg="yellow"))
+        elif outcome.version:
+            lines.append(click.style(f"   💾 Decisions saved to history as version {outcome.version} ({outcome.db_path})", fg="green"))
+        else:
+            lines.append("   No decisions to save.")
     counts = graph["summary"]["decisions"]
     detail = ", ".join(f"{counts[p]} {p}" for p in ("P1", "P2", "P3", "P4") if counts[p])
     lines.insert(0, f"   {counts['total']} decision{'s' if counts['total'] != 1 else ''} to make" + (f" ({detail})." if detail else "."))
@@ -983,10 +972,9 @@ def _attach_decisions_to_graph(graph, result, manifest: Path, context: Optional[
 def _load_dependency_graph(manifest: Path, allow_network: bool):
     """Analyse a manifest and build its dependency graph, turning bad input into a clean CLI error."""
     try:
-        result = analyze_dependencies_file(manifest, allow_network=allow_network)
-    except (ValueError, RuntimeError, OSError) as exc:
-        raise click.ClickException(f"Could not read dependencies or lockfile for {manifest.name}: {exc}")
-    return result, build_dependency_graph(result)
+        return load_graph(manifest, allow_network)
+    except ScanError as exc:
+        raise click.ClickException(str(exc))
 
 
 @cli.command("sbom")
